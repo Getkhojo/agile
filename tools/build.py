@@ -51,7 +51,7 @@ BASE = SITE["base_url"].rstrip("/")
 # Cache-busting version: short hash of the CSS/JS so browsers refetch when they change
 import hashlib as _hashlib
 _assets_blob = b""
-for _f in ["css/site.css", "js/site.js", "js/chat.js", "css/admin.css", "js/admin.js", "js/billing.js", "js/docs.js"]:
+for _f in ["css/site.css", "js/site.js", "js/chat.js", "css/admin.css", "js/admin.js", "js/billing.js", "js/licenses.js", "js/docs.js"]:
     try:
         _assets_blob += (SRC / "assets" / _f).read_bytes()
     except OSError:
@@ -1119,6 +1119,7 @@ def page_admin():
 <section class="adm-main" tabindex="-1" aria-live="polite"><p class="empty">Loading…</p></section></div>
 <div class="cdrawer" id="convDrawer" hidden><div class="cdrawer-in" role="dialog" aria-label="Conversation"></div></div>
 <script src="{c.asset('js/billing.js')}?v={ASSET_VER}" defer></script>
+<script src="{c.asset('js/licenses.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/docs.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/admin.js')}?v={ASSET_VER}" defer></script>'''
     return c, layout(c, title="Staff Portal", description="Agile Tech Expert staff and admin portal.", body=body, noindex=True)

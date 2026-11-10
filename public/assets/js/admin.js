@@ -17,6 +17,7 @@
     { id: "usage", label: "AI usage & cost", roles: ["admin"] },
     { id: "users", label: "Users & accounts", roles: ["admin"] },
     { id: "billing", label: "Billing & inventory", roles: ["admin", "accounts"] },
+    { id: "licenses", label: "Product licenses", roles: ["admin", "accounts"] },
     { id: "docs", label: "Quotations & letters", roles: ["admin", "accounts", "staff"] },
     { id: "activity", label: "Activity log", roles: ["admin"] }
   ];
@@ -343,6 +344,12 @@
     if (!window.ATE_BILLING) { main.innerHTML = '<p class="empty">Billing module did not load. Refresh the page.</p>'; return; }
     window.ATE_BILLING({ main: main, call: call, get: get, esc: esc, inr: inr, num: num, day: day, say: say, head: head, kpi: kpi,
                          loading: loading, fail: fail, api: API, me: ME });
+  };
+
+  VIEWS.licenses = function () {
+    if (!window.ATE_LICENSES) { main.innerHTML = '<p class="empty">Licenses module did not load. Refresh the page.</p>'; return; }
+    window.ATE_LICENSES({ main: main, call: call, get: get, esc: esc, inr: inr, num: num, day: day, say: say, head: head, kpi: kpi,
+                          loading: loading, fail: fail, api: API, me: ME });
   };
 
   VIEWS.activity = function () {
