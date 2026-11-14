@@ -48,7 +48,7 @@ PRODUCTS = {
             "recording": "Call recording", "reports": "Reports & exports", "quality": "Quality audit",
             "live": "Live calls: listen, whisper, barge", "tickets": "Tickets (report an issue)",
             "payment_links": "Payment links", "sms": "SMS", "whatsapp": "WhatsApp", "email": "Email",
-            "zoho": "Zoho CRM", "hrms": "HRMS", "webhook": "Webhook",
+            "zoho": "Zoho CRM", "hrms": "HRMS", "webhook": "Webhook", "sftp": "SFTP file exchange",
             "cloud": "Cloud (many customers) — master only",
         },
     },
