@@ -40,6 +40,14 @@
     load().then(function () { VIEW[sub](arg); }).catch(K.fail);
   }
   var VIEW = {};
+  // what the client bought, for the license list (full names in the tooltip)
+  function modsCell(x) {
+    var f = x.features || [];
+    if (x.kind === "master" || f.indexOf("all") >= 0) return '<span class="pill voice">all</span>';
+    if (!f.length) return '<span class="muted2">basic only</span>';
+    var mods = (S.meta.products[0] || {}).modules || {};
+    return '<span title="' + K.esc(f.map(function (k) { return mods[k] || k; }).join(", ")) + '">' + f.length + " module" + (f.length === 1 ? "" : "s") + "</span>";
+  }
 
   // ============================================================= licenses list
   VIEW.licenses = function () {
@@ -49,7 +57,7 @@
       var h = '<div class="kpis">' + K.kpi("Active keys", K.num(active.length)) + K.kpi("Ending in 30 days", K.num(soon.length), "renew these", soon.length ? "warn" : "good") +
         K.kpi("Client accounts", K.num(S.clients.length)) + K.kpi("Master keys active", K.num(active.filter(function (x) { return x.kind === "master"; }).length), "your own cloud server") + "</div>";
       h += '<div class="bar"><input type="search" id="lq" placeholder="Search client, server ID or license number"></div>';
-      h += '<div class="tblw"><table class="tbl"><thead><tr><th>License</th><th>Client</th><th>Kind</th><th>Server ID</th><th>Valid</th><th class="num">Seats</th><th>Payment</th><th>Status</th><th></th></tr></thead><tbody id="ltb"></tbody></table></div><p class="msg" id="lmsg"></p>';
+      h += '<div class="tblw"><table class="tbl"><thead><tr><th>License</th><th>Client</th><th>Kind</th><th>Server ID</th><th>Valid</th><th class="num">Seats</th><th>Modules</th><th>Payment</th><th>Status</th><th></th></tr></thead><tbody id="ltb"></tbody></table></div><p class="msg" id="lmsg"></p>';
       shell(h);
       function draw() {
         var q = $("lq").value.trim().toLowerCase();
@@ -58,11 +66,11 @@
           var pay = x.pay_mode === "none" ? '<span class="muted2">none</span>' : K.inr(x.pay_amount) + '<br><span class="muted2">' + K.esc((S.meta.pay_modes[x.pay_mode] || x.pay_mode) + " " + (x.pay_utr || x.pay_ref || x.pay_cheque || "")) + "</span>";
           return "<tr><td><b>" + K.esc(x.license_id) + '</b><br><span class="muted2">' + K.esc(x.created_by) + "</span></td><td>" + K.esc(x.client) + ' <span class="muted2">' + K.esc(x.client_code) + "</span></td>" +
             "<td>" + (x.kind === "master" ? '<span class="pill voice">master</span>' : "client") + "</td><td><code>" + K.esc(x.server_id) + "</code></td>" +
-            "<td>" + K.esc(x.valid_from) + " → " + K.esc(x.valid_till) + '</td><td class="num">' + K.num(x.seats) + (x.channels ? '<br><span class="muted2">' + x.channels + " ch</span>" : "") + "</td><td>" + pay + "</td><td>" + pill(x) + '</td><td class="acts">' +
+            "<td>" + K.esc(x.valid_from) + " → " + K.esc(x.valid_till) + '</td><td class="num">' + K.num(x.seats) + (x.channels ? '<br><span class="muted2">' + x.channels + " ch</span>" : "") + "</td><td>" + modsCell(x) + "</td><td>" + pay + "</td><td>" + pill(x) + '</td><td class="acts">' +
             '<a class="abtn sm g" href="' + K.api + "/licenses/" + x.id + '/key">Key</a> ' +
             (x.status === "active" ? '<button class="abtn sm" type="button" data-renew="' + x.id + '">Renew</button> ' : "") +
             (x.status === "active" && K.me.role === "admin" ? '<button class="abtn sm r" type="button" data-revoke="' + x.id + '">Revoke</button>' : "") + "</td></tr>";
-        }).join("") : '<tr><td colspan="9" class="empty">No keys yet. Click <b>+ Generate key</b>.</td></tr>';
+        }).join("") : '<tr><td colspan="10" class="empty">No keys yet. Click <b>+ Generate key</b>.</td></tr>';
       }
       draw();
       S.change = null;
@@ -87,7 +95,8 @@
     var today = S.meta.today;
     var from = r ? (r.valid_till >= today ? addDays(r.valid_till, 1) : today) : today;
     var mods = prod.modules;
-    var feats = r ? r.features : Object.keys(mods).filter(function (k) { return k !== "cloud"; });
+    // a new key starts with the basic dialer only: tick exactly what the client bought (purchase order)
+    var feats = r ? r.features : [];
     if (!S.clients.length) { shell('<div class="card"><p>Create the client account first.</p><button class="abtn" type="button" data-sub="clients">Client accounts</button></div>'); return; }
     var h = '<form id="lf" class="card" novalidate><h3>' + (r ? "Renew " + K.esc(r.license_id) : "Generate a license key") + "</h3>" +
       '<div class="frm">' +
@@ -98,12 +107,18 @@
       '<label>Valid from<input type="date" name="valid_from" value="' + from + '"></label>' +
       '<label>Valid till<input type="date" name="valid_till" value="' + addMonths(from, 3) + '"></label>' +
       '<label>Quick validity<select id="lquick">' + opt("", "— pick —") + opt("1", "1 month") + opt("3", "3 months") + opt("6", "6 months") + opt("12", "12 months") + "</select></label>" +
-      '<label>Agent seats<input type="number" name="seats" min="1" value="' + (r ? r.seats : 10) + '"></label>' +
+      '<label>Calling seats (logins that can call customers; other logins are free)<input type="number" name="seats" min="1" value="' + (r ? r.seats : 10) + '"></label>' +
       '<label>Channels (calls at once, empty = no limit)<input type="number" name="channels" min="1" value="' + (r && r.channels ? r.channels : "") + '"></label>' +
       "</div>" +
-      '<div id="lmods"><p class="muted2" style="margin:12px 0 6px"><b>Modules in this key</b></p><div>' + Object.keys(mods).filter(function (k) { return k !== "cloud"; }).map(function (k) {
-        return '<label class="chk"><input type="checkbox" name="feat" value="' + k + '"' + (feats.indexOf(k) >= 0 || feats.indexOf("all") >= 0 ? " checked" : "") + "> " + K.esc(mods[k]) + "</label>";
-      }).join("") + "</div></div>" +
+      '<div id="lmods"><p class="muted2" style="margin:12px 0 4px"><b>Modules in this key</b> — tick only what the client bought (PO). The client sees and can use nothing else.</p>' +
+      '<p class="muted2" style="margin:0 0 8px">Always included (basic): ' + K.esc(prod.basic || "WebRTC dialer") + '.</p>' +
+      '<div class="bar" style="margin:0 0 8px"><button class="abtn g" type="button" id="lm-none">Basic only</button><button class="abtn g" type="button" id="lm-all">Select all</button></div>' +
+      Object.keys(prod.groups || { Modules: Object.keys(mods) }).map(function (g) {
+        var keys = (prod.groups ? prod.groups[g] : Object.keys(mods)).filter(function (k) { return k !== "cloud" && mods[k]; });
+        return '<p class="muted2" style="margin:10px 0 4px"><b>' + K.esc(g) + '</b></p><div>' + keys.map(function (k) {
+          return '<label class="chk"><input type="checkbox" name="feat" value="' + k + '"' + (feats.indexOf(k) >= 0 || feats.indexOf("all") >= 0 ? " checked" : "") + "> " + K.esc(mods[k]) + "</label>";
+        }).join("") + "</div>";
+      }).join("") + "</div>" +
       '<p class="muted2" id="lmaster" hidden>A master key has every module plus <b>cloud</b>. Keep it to 6 or 12 months and make a new one before it ends. Your cloud customers are not affected when you change it.</p>' +
       '<h3 style="margin-top:16px">Payment received</h3><div class="frm">' +
       '<label>Mode<select name="mode">' + Object.keys(S.meta.pay_modes).map(function (k) { return opt(k, S.meta.pay_modes[k], k === "upi"); }).join("") + "</select></label>" +
@@ -130,6 +145,8 @@
       $("lmods").hidden = master; $("lmaster").hidden = !master;
     }
     sync();
+    $("lm-none").onclick = function () { f.querySelectorAll('input[name="feat"]').forEach(function (i) { i.checked = false; }); };
+    $("lm-all").onclick = function () { f.querySelectorAll('input[name="feat"]').forEach(function (i) { i.checked = true; }); };
     S.change = function (e) {
       if (e.target.name === "mode" || e.target.name === "kind") sync();
       if (e.target.id === "lquick" && e.target.value) f.valid_till.value = addMonths(f.valid_from.value || today, Number(e.target.value));

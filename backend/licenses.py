@@ -43,12 +43,24 @@ PRODUCTS = {
         "name": "webco — WebRTC dialer",
         "prefix": "WEBCO1",
         # must match webco's entitlements.MODULES keys exactly
+        # must match webco's entitlements.MODULES keys exactly. Without any module the client gets the basic WebRTC
+        # dialer only: users & roles, campaigns, data upload, preview calling, dispositions, callbacks, lead history,
+        # live agent board, DNC, calling hours. Each module is paid for separately.
+        "basic": "Users & roles, campaigns, data upload, preview calling from the browser (WebRTC), dispositions, "
+                 "callbacks, lead history, live agent board, DNC, calling hours",
+        "groups": {"Calling": ["predictive", "manual_dial", "call_waiting", "recording", "live"],
+                   "Reports & quality": ["reports", "quality", "forms", "ai_audit"],
+                   "Team": ["chat", "intercom", "assist", "hrms"],
+                   "Integrations": ["tickets", "payment_links", "sms", "whatsapp", "email", "zoho", "webhook", "sftp"]},
         "modules": {
-            "manual_dial": "Keypad dialing & inbound calls", "predictive": "Progressive & predictive dialing",
-            "recording": "Call recording", "reports": "Reports & exports", "quality": "Quality audit",
-            "live": "Live calls: listen, whisper, barge", "tickets": "Tickets (report an issue)",
+            "predictive": "Progressive & predictive dialing", "manual_dial": "Keypad dialing & inbound calls",
+            "call_waiting": "Call waiting & missed customer calls", "recording": "Call recording",
+            "live": "Live calls: listen, whisper, barge", "reports": "Reports & exports", "quality": "Quality audit",
+            "forms": "Webco Forms", "ai_audit": "AI call audit (speech to text, summary, score)",
+            "chat": "Team chat (files, screenshots)", "intercom": "Internal calls, departments & internal recordings",
+            "assist": "Help assistant & knowledge base (with training)", "tickets": "Tickets (report an issue)",
             "payment_links": "Payment links", "sms": "SMS", "whatsapp": "WhatsApp", "email": "Email",
-            "zoho": "Zoho CRM", "hrms": "HRMS", "webhook": "Webhook", "sftp": "SFTP file exchange",
+            "zoho": "Zoho CRM", "hrms": "HRMS: attendance, leave, holidays (+ outside HRMS)", "webhook": "Webhook & custom add-ons", "sftp": "File import & exchange",
             "cloud": "Cloud (many customers) — master only",
         },
     },
@@ -217,7 +229,8 @@ def register(app, db, get_session, audit):
         key, why = _private_key()
         with closing(db()) as conn:
             items = [dict(r) for r in conn.execute("SELECT id, code, name, product_code FROM bill_items WHERE product_code IS NOT NULL")]
-        return {"products": [{"code": c, "name": p["name"], "modules": p["modules"],
+        return {"products": [{"code": c, "name": p["name"], "modules": p["modules"], "basic": p.get("basic", ""),
+                              "groups": p.get("groups", {}),
                               "item": next((i for i in items if i["product_code"] == c), None)} for c, p in PRODUCTS.items()],
                 "pay_modes": PAY_MODES, "signing": bool(key), "signing_problem": why,
                 "public_key": public_fingerprint() if key else "", "cloud_link": bool(os.environ.get("WEBCO_API_BASE")),
