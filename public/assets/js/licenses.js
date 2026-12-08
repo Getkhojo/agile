@@ -69,6 +69,7 @@
             "<td>" + K.esc(x.valid_from) + " → " + K.esc(x.valid_till) + '</td><td class="num">' + K.num(x.seats) + (x.channels ? '<br><span class="muted2">' + x.channels + " ch</span>" : "") + "</td><td>" + modsCell(x) + "</td><td>" + pay + "</td><td>" + pill(x) + '</td><td class="acts">' +
             '<a class="abtn sm g" href="' + K.api + "/licenses/" + x.id + '/key">Key</a> ' +
             (x.status === "active" ? '<button class="abtn sm" type="button" data-renew="' + x.id + '">Renew</button> ' : "") +
+            (x.status === "active" && x.kind === "client" && K.me.role === "admin" ? '<button class="abtn sm" type="button" data-recover="' + x.id + '" title="One-time key when all admins of this client are locked out">Recovery</button> ' : "") +
             (x.status === "active" && K.me.role === "admin" ? '<button class="abtn sm r" type="button" data-revoke="' + x.id + '">Revoke</button>' : "") + "</td></tr>";
         }).join("") : '<tr><td colspan="10" class="empty">No keys yet. Click <b>+ Generate key</b>.</td></tr>';
       }
@@ -78,6 +79,17 @@
       S.click = function (e) {
         var t = e.target;
         if (t.getAttribute("data-renew")) { go("issue", { renew: L.filter(function (x) { return String(x.id) === t.getAttribute("data-renew"); })[0] }); return; }
+        if (t.getAttribute("data-recover")) {
+          var user = prompt("Admin username on the client's webco to recover:");
+          if (!user) return;
+          var owner = confirm("Also make " + user + " the owner account?\n\nOK = yes, Cancel = no");
+          var reason = prompt("Who asked, and how was it checked? (for example: director R. Sharma, called back on the registered number)");
+          if (!reason || reason.trim().length < 10) { K.say($("lmsg"), false, "Write who asked and how it was checked (10 characters or more)."); return; }
+          K.call("POST", "/licenses/" + t.getAttribute("data-recover") + "/recovery", { username: user, owner: owner, hours: 24, reason: reason })
+            .then(function (r) { prompt("One-time recovery key " + r.id + " (valid till " + r.expires + "). Copy it and give it only to the person you checked:", r.key); })
+            .catch(function (er) { K.say($("lmsg"), false, er.message); });
+          return;
+        }
         if (t.getAttribute("data-revoke")) {
           var why = prompt("Why is this key being revoked? (lost server, unpaid, replaced…)");
           if (!why) return;

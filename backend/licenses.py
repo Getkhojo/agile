@@ -29,7 +29,7 @@ import secrets
 import urllib.error
 import urllib.request
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -51,7 +51,8 @@ PRODUCTS = {
         "groups": {"Calling": ["predictive", "manual_dial", "call_waiting", "recording", "live"],
                    "Reports & quality": ["reports", "quality", "forms", "ai_audit"],
                    "Team": ["chat", "intercom", "assist", "hrms"],
-                   "Integrations": ["tickets", "payment_links", "sms", "whatsapp", "email", "zoho", "webhook", "sftp"]},
+                   "Integrations": ["tickets", "payment_links", "sms", "whatsapp", "email", "zoho", "webhook", "sftp"],
+                   "AI": ["ai_voice", "ai_live"]},
         "modules": {
             "predictive": "Progressive & predictive dialing", "manual_dial": "Keypad dialing & inbound calls",
             "call_waiting": "Call waiting & missed customer calls", "recording": "Call recording",
@@ -61,6 +62,8 @@ PRODUCTS = {
             "assist": "Help assistant & knowledge base (with training)", "tickets": "Tickets (report an issue)",
             "payment_links": "Payment links", "sms": "SMS", "whatsapp": "WhatsApp", "email": "Email",
             "zoho": "Zoho CRM", "hrms": "HRMS: attendance, leave, holidays (+ outside HRMS)", "webhook": "Webhook & custom add-ons", "sftp": "File import & exchange",
+            "ai_voice": "AI voice agents (inbound & outbound calls, several agents that hand over to each other)",
+            "ai_live": "AI live assist (live transcript and next reply for agents, supervisor alerts)",
             "cloud": "Cloud (many customers) — master only",
         },
     },
@@ -184,6 +187,13 @@ class LicenseIn(BaseModel):
     features: list[str] = []
     payment: PaymentIn = PaymentIn()
     replaces_id: int | None = None
+
+
+class RecoveryIn(BaseModel):
+    username: str = Field(min_length=2, max_length=80)
+    owner: bool = False
+    hours: int = Field(default=24, ge=1, le=48)
+    reason: str = Field(min_length=10, max_length=300)  # who asked and how it was checked
 
 
 class RevokeIn(BaseModel):
@@ -423,6 +433,33 @@ def register(app, db, get_session, audit):
             raise HTTPException(status_code=404, detail="No active license with that number.")
         audit(u["username"], "licenses.revoke", "license %d: %s" % (lic, body.reason))
         return {"ok": True, "note": "Marked revoked here. A key works offline until its end date, so also lock or reinstall that server if needed."}
+
+    @app.post("/api/licenses/{lic}/recovery")
+    def recovery_key(lic: int, body: RecoveryIn, request: Request):
+        """One-time admin recovery key for a client whose admins are all locked out (webco: login page ->
+        "Admin locked out?"). Bound to the licence's server and one admin username; 1 to 48 hours; used once.
+        Give it only after checking the request with the client's director: the reason is kept in the audit log."""
+        u = staff(request, ("admin",))
+        with closing(db()) as conn:
+            r = conn.execute("SELECT l.*, p.name AS client FROM lic_licenses l JOIN bill_parties p ON p.id=l.party_id WHERE l.id=?", (lic,)).fetchone()
+        if not r or r["status"] != "active" or r["kind"] != "client":
+            raise HTTPException(status_code=404, detail="No active client license with that number.")
+        user = body.username.strip().lower()
+        if not re.fullmatch(r"[a-z0-9._@-]{2,80}", user):
+            raise HTTPException(status_code=422, detail="Username looks wrong.")
+        key, why = _private_key()
+        if not key:
+            raise HTTPException(status_code=503, detail="Key signing is off: " + why)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        payload = {"v": 1, "rid": "R-" + secrets.token_hex(6).upper(), "server": r["server_id"], "user": user,
+                   "owner": bool(body.owner), "issued": now.isoformat(),
+                   "expires": (now + timedelta(hours=body.hours)).isoformat()}
+        prefix = "WEBCOREC1"  # webco license.parse_recovery; the signature covers it, so a licence key never passes
+        part = b64u(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+        text = "%s.%s.%s" % (prefix, part, b64u(key.sign(("%s.%s" % (prefix, part)).encode("ascii"))))
+        audit(u["username"], "licenses.recovery", "%s %s user=%s owner=%s hours=%d reason=%s" % (
+            r["license_id"], payload["rid"], user, payload["owner"], body.hours, body.reason.strip()))
+        return {"ok": True, "key": text, "id": payload["rid"], "expires": payload["expires"], "server": r["server_id"]}
 
     # ---------------------------------------------------------------- link to a webco cloud server
     def cloud(method, path, body=None):
