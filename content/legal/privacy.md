@@ -57,4 +57,4 @@ Our services are for businesses. We do not knowingly collect data of anyone unde
 
 ## 10. Contact
 
-Grievance Officer{{grievance_officer_name}}, {{legal_name}}, {{registered_address}}. Email: {{grievance_email}}. Phone: {{phone}}. See also [Grievance Redressal](/grievance-redressal/).
+Grievance Officer{{grievance_officer_name}}, {{legal_name}}, {{registered_address}}. Email: {{grievance_email}}. See also [Grievance Redressal](/grievance-redressal/).

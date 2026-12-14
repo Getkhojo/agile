@@ -5,12 +5,9 @@ window.ATE = {
  "assistantEndpoint": "/api/assistant",
  "voiceEndpoint": "/api/voice",
  "voiceDefault": "female",
- "whatsapp": "918860950447",
- "phones": [
-  "+91 98100 57579",
-  "+91 88609 50447",
-  "+91 85955 29335"
- ],
+ "whatsapp": "",
+ "phones": [],
+ "email": "info@agiletechexpert.com",
  "address": "A2-104, 1st Floor, Casa Greens 1, Sector 16, Greater Noida West, Uttar Pradesh 201306",
  "mapsUrl": "https://www.google.com/maps/search/?api=1&query=Casa+Greens+1%2C+Sector+16%2C+Greater+Noida+West%2C+Uttar+Pradesh+201306",
  "pages": {

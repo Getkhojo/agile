@@ -103,4 +103,4 @@ These Terms are governed by the laws of India. The parties will first try to res
 
 ## 19. Contact
 
-{{legal_name}}, {{registered_address}}. Email: {{email}}. Phone: {{phone}}. Complaints: see [Grievance Redressal](/grievance-redressal/).
+{{legal_name}}, {{registered_address}}. Email: {{email}}. Complaints: see [Grievance Redressal](/grievance-redressal/).

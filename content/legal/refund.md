@@ -8,7 +8,7 @@ This policy applies to all orders with **{{legal_name}}**. A signed Order may se
 ## 1. Payments
 
 - Prices are in Indian Rupees; GST and other applicable taxes are charged extra as shown on the tax invoice.
-- Payment is due by the date on the invoice. Pay by bank transfer, UPI or cheque to the account printed on our invoice only. **We never ask you to pay into a personal account.** If in doubt, call us on {{phone}} before paying.
+- Payment is due by the date on the invoice. Pay by bank transfer, UPI or cheque to the account printed on our invoice only. **We never ask you to pay into a personal account.** If in doubt, write to us at {{email}} before paying.
 - Usage-based services (minutes, messages, credits) are prepaid or billed as stated in the Order.
 - Late payment may lead to suspension and interest at 18% per annum.
 
@@ -41,4 +41,4 @@ Approved refunds are paid to the original payment source or the Client's busines
 
 ## 7. Contact
 
-Billing questions: {{email}}, {{phone}}.
+Billing questions: {{email}}.

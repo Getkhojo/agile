@@ -11,7 +11,6 @@ We take every complaint seriously. Use the channel below that fits your issue.
 - **Company:** {{legal_name}}
 - **Address:** {{registered_address}}
 - **Email:** {{grievance_email}}
-- **Phone:** {{phone}} (Monday to Saturday, 10:00 to 19:00 IST)
 
 ## 2. What to include
 

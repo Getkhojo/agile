@@ -6,12 +6,8 @@
   "base_url": "https://agiletechexpert.com",
   "tagline": "AI calling, IVR and business messaging. On your premises or fully managed.",
   "email": "info@agiletechexpert.com",
-  "phones": [
-    "+91 98100 57579",
-    "+91 88609 50447",
-    "+91 85955 29335"
-  ],
-  "whatsapp": "918860950447",
+  "phones": [],
+  "whatsapp": "",
   "address": {
     "street": "A2-104, 1st Floor, Casa Greens 1, GH-04A, Sector 16",
     "locality": "Greater Noida West",

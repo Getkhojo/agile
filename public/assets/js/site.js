@@ -146,6 +146,8 @@
     });
   }
   function waLink(text) {
+    // no WhatsApp number on the site: the same details go by e-mail
+    if (!CFG.whatsapp) return "mailto:" + (CFG.email || "") + "?subject=" + encodeURIComponent("Website inquiry") + "&body=" + encodeURIComponent(text);
     return "https://wa.me/" + (CFG.whatsapp || "") + "?text=" + encodeURIComponent(text);
   }
   function leadText(d) {
@@ -188,7 +190,7 @@
           status.appendChild(document.createTextNode("We couldn't reach our server just now. "));
           var a = document.createElement("a");
           a.href = waLink(leadText(d)); a.target = "_blank"; a.rel = "noopener";
-          a.textContent = "Send the same details on WhatsApp";
+          a.textContent = CFG.whatsapp ? "Send the same details on WhatsApp" : "Send the same details by email";
           status.appendChild(a);
         }
       });

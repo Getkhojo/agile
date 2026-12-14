@@ -224,7 +224,8 @@ def social_links():
         u = SITE["social"].get(k)
         if u:
             out.append('<a href="%s" target="_blank" rel="noopener" aria-label="%s">%s</a>' % (e(u), label, ICONS[k]))
-    out.append('<a href="https://wa.me/%s" target="_blank" rel="noopener" aria-label="WhatsApp">%s</a>' % (SITE["whatsapp"], ICONS["whatsapp"]))
+    if SITE.get("whatsapp"):
+        out.append('<a href="https://wa.me/%s" target="_blank" rel="noopener" aria-label="WhatsApp">%s</a>' % (SITE["whatsapp"], ICONS["whatsapp"]))
     return '<div class="social">%s</div>' % "".join(out)
 
 
@@ -310,7 +311,7 @@ def org_schema():
                        "IP PBX", "FreeSWITCH", "Asterisk", "WhatsApp Business API", "Bulk SMS", "RCS messaging",
                        "Missed call service", "CRM", "HRMS", "IT hardware", "Software licensing"],
         "email": SITE["email"],
-        "telephone": SITE["phones"][0],
+        **({"telephone": SITE["phones"][0]} if SITE.get("phones") else {}),
         **({"taxID": SITE["gstin"]} if SITE.get("gstin") else {}),
         "address": {
             "@type": "PostalAddress",
@@ -320,8 +321,9 @@ def org_schema():
             "addressCountry": SITE["address"]["country"],
             **({"postalCode": SITE["address"]["postal_code"]} if SITE["address"].get("postal_code") else {}),
         },
-        "contactPoint": [{"@type": "ContactPoint", "telephone": p, "contactType": "sales", "areaServed": "IN",
-                          "availableLanguage": ["en", "hi"]} for p in SITE["phones"][:1]],
+        "contactPoint": [{"@type": "ContactPoint", **({"telephone": SITE["phones"][0]} if SITE.get("phones") else {}),
+                          "email": SITE["email"], "contactType": "sales", "areaServed": "IN",
+                          "availableLanguage": ["en", "hi"]}],
         **({"sameAs": same} if same else {}),
     }
 
@@ -846,6 +848,10 @@ def page_contact():
     items = [("Home", ""), ("Contact", PAGES["contact"])]
     opts = "".join("<option>%s</option>" % e(s["name"]) for s in SERVICES)
     phones = " · ".join('<a href="tel:%s">%s</a>' % (p.replace(" ", ""), e(p)) for p in SITE["phones"])
+    phone_li = f"<li><span class=\"ico\">{ICONS['phone']}</span><div><b>Phone</b>{phones}</div></li>" if SITE.get("phones") else ""
+    wa = SITE.get("whatsapp") or ""
+    wa_li = (f"<li><span class=\"ico\">{ICONS['whatsapp']}</span><div><b>WhatsApp</b><a href=\"https://wa.me/{wa}\" target=\"_blank\" "
+             f"rel=\"noopener\">+{wa[:2]} {wa[2:7]} {wa[7:]}</a></div></li>") if wa else ""
     body = f'''<div class="stack" style="margin-top:clamp(20px,3vw,34px)">
 <section class="band glass rise" aria-labelledby="h1">
   {crumbs(c, items)}
@@ -873,8 +879,7 @@ def page_contact():
     <aside class="aside">
       <h2>Reach us directly</h2>
       <ul class="contact-list">
-        <li><span class="ico">{ICONS['phone']}</span><div><b>Phone</b>{phones}</div></li>
-        <li><span class="ico">{ICONS['whatsapp']}</span><div><b>WhatsApp</b><a href="https://wa.me/{SITE['whatsapp']}" target="_blank" rel="noopener">+{SITE['whatsapp'][:2]} {SITE['whatsapp'][2:7]} {SITE['whatsapp'][7:]}</a></div></li>
+        {phone_li}{wa_li}
         <li><span class="ico">{ICONS['mail']}</span><div><b>Email</b><a href="mailto:{e(SITE['email'])}">{e(SITE['email'])}</a></div></li>
         <li><span class="ico">{ICONS['pin']}</span><div><b>Office</b>{e(SITE['address']['display'])}<br><a href="{e(SITE['maps_url'])}" target="_blank" rel="noopener" style="text-decoration:underline">Open in Google Maps</a></div></li>
         <li><span class="ico">{ICONS['clock']}</span><div><b>Hours</b>{e(SITE['hours'])}</div></li>
@@ -901,7 +906,7 @@ def legal_vars():
     off = LEGAL.get("grievance_officer") or ""
     return {"legal_name": SITE["legal_name"].replace("Pvt. Ltd.", "Private Limited"), "gstin": SITE.get("gstin", ""),
             "registered_address": LEGAL.get("registered_address", SITE["address"]["display"]), "email": SITE["email"],
-            "phone": SITE["phones"][0], "site": SITE["domain"], "jurisdiction": LEGAL.get("jurisdiction", "Noida, Uttar Pradesh"),
+            "phone": (SITE.get("phones") or [""])[0], "site": SITE["domain"], "jurisdiction": LEGAL.get("jurisdiction", "Noida, Uttar Pradesh"),
             "abuse_email": LEGAL.get("abuse_email", SITE["email"]), "grievance_email": LEGAL.get("grievance_email", SITE["email"]),
             "grievance_officer_name": (": " + off) if off else ""}
 
@@ -967,7 +972,7 @@ def page_legal_hub():
     v = legal_vars()
     cards = "".join(f'<a class="legal-card glass" href="{c.link(x["path"])}"><h2 class="h3">{e(x["title"])}</h2><p class="muted">{e(x["description"])}</p></a>' for x in LEGAL_PAGES)
     facts = [("Legal name", v["legal_name"]), ("GSTIN", v["gstin"])] + ([("CIN", LEGAL["cin"])] if LEGAL.get("cin") else []) + [
-        ("Registered office", v["registered_address"]), ("Grievance contact", v["grievance_email"] + " · " + v["phone"]),
+        ("Registered office", v["registered_address"]), ("Grievance contact", v["grievance_email"] + ((" · " + v["phone"]) if v["phone"] else "")),
         ("Report spam or misuse", v["abuse_email"])]
     rows = "".join(f'<div class="fact"><b>{e(k)}</b><span>{e(x)}</span></div>' for k, x in facts)
     commits = ["Every client is KYC-verified before any number, trunk, header or account is activated.",
@@ -1061,6 +1066,7 @@ def config_js():
         "voiceDefault": "female",
         "whatsapp": SITE["whatsapp"],
         "phones": SITE["phones"],
+        "email": SITE["email"],
         "address": SITE["address"]["display"],
         "mapsUrl": SITE["maps_url"],
         "pages": pages,
@@ -1180,7 +1186,7 @@ def llms_txt():
            % (BASE, SITE.get("previous_domain", ""), SITE["domain"]) if SITE.get("previous_domain") else "",
            "Registration: CIN %s, GSTIN %s, incorporated 21 January 2025, registered office %s."
            % (SITE.get("legal", {}).get("cin", ""), SITE.get("gstin", ""), SITE.get("legal", {}).get("registered_address", "")),
-           "Contact: %s, %s. Website: %s" % (SITE["email"], ", ".join(SITE["phones"]), BASE), "", "## Services", ""]
+           "Contact: %s. Website: %s" % (", ".join([SITE["email"]] + list(SITE.get("phones") or [])), BASE), "", "## Services", ""]
     out += ["- [%s](%s/%s): %s" % (x["name"], BASE, svc_path(x), x.get("short") or x.get("tagline") or "") for x in SERVICES]
     out += ["", "## Company", "",
             "- [About](%s/about/)" % BASE, "- [Hardware & rentals](%s/hardware/)" % BASE, "- [Software & licensing](%s/software/)" % BASE,

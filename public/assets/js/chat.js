@@ -108,8 +108,8 @@
     { label: "What services do you offer?" },
     { label: "On-premise or managed?" },
     { label: "Book a demo", run: function () { leadForm(""); } },
-    { label: "Talk on WhatsApp", run: function () { window.open(API.waLink("Hi, I'd like to know more about your services."), "_blank", "noopener"); } }
-  ];
+    CFG.whatsapp ? { label: "Talk on WhatsApp", run: function () { window.open(API.waLink("Hi, I'd like to know more about your services."), "_blank", "noopener"); } } : null
+  ].filter(Boolean);
   function greet() {
     say({ html: "Namaste! I'm the Agile assistant. Ask me about AI calling, IVR, voice broadcast, WhatsApp, SMS, RCS, CRM or HRMS, or tap an option below. You can also press the mic and speak in Hindi or English." }, MENU);
   }
@@ -173,7 +173,7 @@
       return { a: { html: "Our office: " + esc(CFG.address) + '\n<a href="' + esc(CFG.mapsUrl) + '" target="_blank" rel="noopener">Open in Google Maps</a>' } };
     }
     if (has(l, ["call me", "callback", "call back", "human", "person", "sales", "contact", "phone", "number", "baat", "बात"])) {
-      return { a: { html: "Leave your number and our team will call you back. You can also call " + esc((CFG.phones || [])[0] || "") + " or <a href=\"" + API.waLink("Hi, please call me back.") + "\" target=\"_blank\" rel=\"noopener\">message us on WhatsApp</a>." }, then: function () { leadForm(""); } };
+      return { a: { html: "Leave your number and our team will call you back." + ((CFG.phones || [])[0] ? " You can also call " + esc(CFG.phones[0]) + "." : "") + (CFG.whatsapp ? " Or <a href=\"" + API.waLink("Hi, please call me back.") + "\" target=\"_blank\" rel=\"noopener\">message us on WhatsApp</a>." : " Or write to <a href=\"mailto:" + esc(CFG.email || "") + "\">" + esc(CFG.email || "") + "</a>.") }, then: function () { leadForm(""); } };
     }
     if (word(l, ["demo", "trial", "try it"])) return { a: { html: "Happy to show you a live demo. Tell us where to reach you." }, then: function () { leadForm(""); } };
     if (has(l, ["login", "portal", "employee", "client panel", "sign in"])) {
@@ -240,7 +240,7 @@
       f.querySelectorAll("input,select,textarea,button").forEach(function (x) { x.disabled = true; });
       API.post("/leads", d).then(function (res) {
         if (res.ok) say({ html: "Thank you, " + esc(d.name.split(" ")[0]) + ". Our team will call you on " + esc(d.phone) + " shortly." });
-        else say({ html: 'Our server isn\'t reachable right now. <a href="' + API.waLink(API.leadText(d)) + '" target="_blank" rel="noopener">Send these details on WhatsApp</a> and we\'ll reply there.' });
+        else say({ html: 'Our server isn\'t reachable right now. <a href="' + API.waLink(API.leadText(d)) + '" target="_blank" rel="noopener">' + (CFG.whatsapp ? "Send these details on WhatsApp" : "Send these details by email") + '</a> and we\'ll reply there.' });
       });
     });
   }
