@@ -46,3 +46,18 @@ Check: Product licenses opens without the yellow "Key signing is off" note.
   elsewhere. Revoke on the portal is a record; to stop a client server before the end date, the client
   must be locked out another way (contract), because keys work offline.
 - Viewing/downloading a key and every issue/revoke is written to the Activity log.
+
+## Post-quantum keys (webco v0.36 and newer)
+
+webco v0.36 reads `WEBCO2` keys: the same payload signed with the Ed25519 key **and** an ML-DSA-65 (post-quantum)
+key; both signatures must be valid. Make the ML-DSA key once on the web server:
+
+```
+sudo bash /var/www/agiletechexpert/deploy/webco-pq-key.sh
+```
+
+It writes `webco_license_mldsa.pem` next to the Ed25519 key (same owner, chmod 600; override the place with
+`WEBCO_LICENSE_MLDSA_KEY_FILE`) and prints the **public** key, which goes into webco's
+`backend/webco/license_mldsa_pubkey.txt`. From then on "Generate key" makes WEBCO2 keys (the box "Post-quantum key"
+is ticked; untick it only for a server still on webco older than 0.36). Recovery keys are post-quantum when that
+server's licence already is. Older WEBCO1 keys keep working on webco.

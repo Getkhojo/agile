@@ -143,6 +143,8 @@
       '<label class="wide">Notes<textarea name="notes" rows="2" placeholder="Invoice number, who paid, anything else"></textarea></label>' +
       '<label class="chk wide" data-p="amt"><input type="checkbox" name="record_receipt" checked> Also enter this as a receipt in Billing (account ledger)</label>' +
       "</div>" +
+      (S.meta.pq ? '<label class="chk wide" style="margin-top:10px"><input type="checkbox" name="pq" checked> Post-quantum key (Ed25519 + ML-DSA). Untick only for a server still on webco older than 0.36.</label>'
+        : '<div class="note" style="margin-top:10px"><b>Post-quantum signing is off.</b> ' + K.esc(S.meta.pq_problem || "") + "</div>") +
       '<div class="bar" style="margin-top:14px"><button class="abtn" type="submit"' + (S.meta.signing ? "" : " disabled") + ">Generate key</button>" +
       '<button class="abtn g" type="button" data-sub="licenses">Cancel</button></div><p class="msg" id="lmsg"></p></form><div id="lout"></div>';
     shell(h);
@@ -169,7 +171,7 @@
       var body = {
         party_id: Number(f.party_id.value), product: f.product.value, kind: f.kind.value, server_id: f.server_id.value.trim().toUpperCase(),
         valid_from: f.valid_from.value, valid_till: f.valid_till.value, seats: Number(f.seats.value), channels: f.channels.value ? Number(f.channels.value) : null,
-        features: picked, replaces_id: r ? r.id : null,
+        features: picked, replaces_id: r ? r.id : null, pq: f.pq ? f.pq.checked : false,
         payment: { mode: f.mode.value, amount: Number(f.amount.value || 0), date: f.date.value, txn_ref: f.txn_ref.value.trim(), utr: f.utr.value.trim().toUpperCase(),
                    cheque_no: f.cheque_no.value.trim(), bank: f.bank.value.trim(), notes: f.notes.value.trim(), record_receipt: f.record_receipt.checked }
       };

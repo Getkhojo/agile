@@ -42,6 +42,7 @@ PRODUCTS = {
     "webco": {
         "name": "webco — WebRTC dialer",
         "prefix": "WEBCO1",
+        "pq_prefix": "WEBCO2",  # Ed25519 + ML-DSA-65, webco v0.36+
         # must match webco's entitlements.MODULES keys exactly
         # must match webco's entitlements.MODULES keys exactly. Without any module the client gets the basic WebRTC
         # dialer only: users & roles, campaigns, data upload, preview calling, dispositions, callbacks, lead history,
@@ -109,6 +110,49 @@ def _private_key():
     return key, ""
 
 
+def _pq_key():
+    """The post-quantum ML-DSA-65 signing key (webco v0.36+ keys are signed with both). Default place: next to the
+    Ed25519 key, webco_license_mldsa.pem (deploy/webco-pq-key.sh makes it); WEBCO_LICENSE_MLDSA_KEY_FILE overrides."""
+    path = os.environ.get("WEBCO_LICENSE_MLDSA_KEY_FILE", "").strip()
+    if not path:
+        ed = os.environ.get("WEBCO_LICENSE_PRIVATE_KEY_FILE", "").strip()
+        if not ed:
+            return None, "WEBCO_LICENSE_PRIVATE_KEY_FILE is not set on this server."
+        path = str(Path(ed).with_name("webco_license_mldsa.pem"))
+    p = Path(path)
+    if not p.is_file():
+        return None, "No post-quantum key yet: run sudo bash deploy/webco-pq-key.sh on the server."
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+        key = serialization.load_pem_private_key(p.read_bytes(), password=None)
+    except Exception:
+        return None, "The post-quantum key file could not be read."
+    if not isinstance(key, MLDSA65PrivateKey):
+        return None, "The post-quantum key is not an ML-DSA-65 key."
+    return key, ""
+
+
+def pq_public():
+    key, _ = _pq_key()
+    if not key:
+        return ""
+    from cryptography.hazmat.primitives import serialization
+
+    return base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw,
+                                                          serialization.PublicFormat.Raw)).decode("ascii")
+
+
+def signed_text(key, prefix, pq_prefix, body, pq=True):
+    """prefix.body.ed25519, or with the post-quantum key pq_prefix.body.ed25519.ml-dsa (both over prefix + body)."""
+    pqk = _pq_key()[0] if pq else None
+    head = pq_prefix if pqk is not None else prefix
+    signed = ("%s.%s" % (head, body)).encode("ascii")
+    text = "%s.%s.%s" % (head, body, b64u(key.sign(signed)))
+    return text + ("." + b64u(pqk.sign(signed)) if pqk is not None else "")
+
+
 def public_fingerprint():
     key, _ = _private_key()
     if not key:
@@ -119,13 +163,13 @@ def public_fingerprint():
     return base64.b64encode(raw).decode("ascii")
 
 
-def sign_key(product, payload):
+def sign_key(product, payload, pq=True):
     key, why = _private_key()
     if not key:
         raise HTTPException(status_code=503, detail="Key signing is off: " + why)
     prefix = PRODUCTS[product]["prefix"]
     body = b64u(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
-    return "%s.%s.%s" % (prefix, body, b64u(key.sign(("%s.%s" % (prefix, body)).encode("ascii"))))
+    return signed_text(key, prefix, PRODUCTS[product].get("pq_prefix", prefix), body, pq)
 
 
 def init_tables(db):
@@ -193,11 +237,13 @@ class LicenseIn(BaseModel):
     features: list[str] = []
     payment: PaymentIn = PaymentIn()
     replaces_id: int | None = None
+    pq: bool = True  # post-quantum key (webco v0.36+); off only for a server still on an older webco
 
 
 class RecoveryIn(BaseModel):
     username: str = Field(min_length=2, max_length=80)
     owner: bool = False
+    pq: bool = True
     hours: int = Field(default=24, ge=1, le=48)
     reason: str = Field(min_length=10, max_length=300)  # who asked and how it was checked
 
@@ -249,6 +295,7 @@ def register(app, db, get_session, audit):
                               "groups": p.get("groups", {}),
                               "item": next((i for i in items if i["product_code"] == c), None)} for c, p in PRODUCTS.items()],
                 "pay_modes": PAY_MODES, "signing": bool(key), "signing_problem": why,
+                "pq": bool(_pq_key()[0]), "pq_problem": _pq_key()[1], "pq_public": pq_public(),
                 "public_key": public_fingerprint() if key else "", "cloud_link": bool(os.environ.get("WEBCO_API_BASE")),
                 "today": billing.today_ist().isoformat()}
 
@@ -387,7 +434,7 @@ def register(app, db, get_session, audit):
                        "issued": start.isoformat(), "expires": end.isoformat(), "server": server, "features": feats}
             if body.channels:
                 payload["channels"] = body.channels
-            key_text = sign_key(body.product, payload)
+            key_text = sign_key(body.product, payload, body.pq)
             receipt_id = None
             if mode != "none" and p.record_receipt:
                 S = billing.settings(conn)
@@ -460,9 +507,11 @@ def register(app, db, get_session, audit):
         payload = {"v": 1, "rid": "R-" + secrets.token_hex(6).upper(), "server": r["server_id"], "user": user,
                    "owner": bool(body.owner), "issued": now.isoformat(),
                    "expires": (now + timedelta(hours=body.hours)).isoformat()}
-        prefix = "WEBCOREC1"  # webco license.parse_recovery; the signature covers it, so a licence key never passes
+        # webco license.parse_recovery; the signature covers the prefix, so a licence key never passes
         part = b64u(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
-        text = "%s.%s.%s" % (prefix, part, b64u(key.sign(("%s.%s" % (prefix, part)).encode("ascii"))))
+        # post-quantum only when that server already took a post-quantum licence (its webco can read it)
+        pq = body.pq and str(r["key_text"] or "").startswith("WEBCO2.")
+        text = signed_text(key, "WEBCOREC1", "WEBCOREC2", part, pq)
         audit(u["username"], "licenses.recovery", "%s %s user=%s owner=%s hours=%d reason=%s" % (
             r["license_id"], payload["rid"], user, payload["owner"], body.hours, body.reason.strip()))
         return {"ok": True, "key": text, "id": payload["rid"], "expires": payload["expires"], "server": r["server_id"]}
