@@ -52,7 +52,7 @@ PRODUCTS = {
                    "Reports & quality": ["reports", "quality", "forms", "ai_audit"],
                    "Team": ["chat", "intercom", "assist", "hrms"],
                    "Integrations": ["tickets", "payment_links", "sms", "whatsapp", "email", "zoho", "webhook", "sftp",
-                                    "meetings", "google_meet", "ms_teams"],
+                                    "meetings", "google_meet", "ms_teams", "shopify"],
                    "AI": ["ai_voice", "ai_live"]},
         "modules": {
             "predictive": "Progressive & predictive dialing", "manual_dial": "Keypad dialing & inbound calls",
@@ -68,6 +68,7 @@ PRODUCTS = {
             "meetings": "Meetings: video meetings on this server (works offline), outside guests by link or e-mail, recording",
             "google_meet": "Google Meet links for meetings", "ms_teams": "Microsoft Teams links for meetings",
             "cloud_api": "Cloud Calling API: click-to-call from any CRM / app, own trunk and caller ID, webhooks",
+            "shopify": "Shopify: COD confirmation, abandoned cart and failed delivery calls, results back to the order",
             "cloud": "Cloud (many customers) — master only",
         },
     },
