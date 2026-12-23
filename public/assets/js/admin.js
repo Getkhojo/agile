@@ -10,21 +10,36 @@
   var main = app.querySelector(".adm-main"), nav = app.querySelector(".adm-nav");
   var ME = null, CLIENTS = [];
 
+  var HR = null;   // from /hrms/me: team size, pending approvals
+  function mgr() { return isAdm() || has("approvals.all") || (HR && HR.manager); }
+  function isAdm() { return ME.role === "admin"; }
   var TABS = [
     { id: "overview", label: "Overview" },
-    { id: "leads", label: "Leads", perm: "leads.view" },
-    { id: "conversations", label: "AI conversations", perm: "conversations.view" },
-    { id: "usage", label: "AI usage & cost", perm: "usage.view" },
-    { id: "billing", label: "Billing & inventory", perm: "billing.access" },
-    { id: "licenses", label: "Product licenses", perm: "licenses.access" },
-    { id: "docs", label: "Quotations & letters", perm: ["docs.quotes", "docs.letters"] },
-    { id: "hiring", label: "Hiring", perm: "hiring.view" },
-    { id: "jobs", label: "Job posts", perm: "jobs.manage" },
-    { id: "users", label: "Users & rights", perm: "users.manage" },
-    { id: "activity", label: "Activity log", perm: "activity.view" }
+    { id: "myattendance", label: "My attendance", sec: "My work" },
+    { id: "myleave", label: "My leave", sec: "My work" },
+    { id: "mypay", label: "My pay", sec: "My work" },
+    { id: "mytasks", label: "My tasks", sec: "My work" },
+    { id: "tickets", label: "Tickets", sec: "My work" },
+    { id: "policies", label: "Policies", sec: "My work" },
+    { id: "myprofile", label: "My profile", sec: "My work" },
+    { id: "approvals", label: "Approvals", sec: "Team", show: mgr },
+    { id: "teamattendance", label: "Team attendance", sec: "Team", show: function () { return mgr() || has("hr.attendance"); } },
+    { id: "employees", label: "Employees", sec: "HR", perm: "hr.employees" },
+    { id: "leavesetup", label: "Leave setup", sec: "HR", perm: "hr.leave" },
+    { id: "payroll", label: "Payroll", sec: "HR", perm: "hr.payroll" },
+    { id: "hiring", label: "Hiring", sec: "HR", perm: "hiring.view" },
+    { id: "jobs", label: "Job posts", sec: "HR", perm: "jobs.manage" },
+    { id: "leads", label: "Leads", sec: "Business", perm: "leads.view" },
+    { id: "conversations", label: "AI conversations", sec: "Business", perm: "conversations.view" },
+    { id: "usage", label: "AI usage & cost", sec: "Business", perm: "usage.view" },
+    { id: "billing", label: "Billing & inventory", sec: "Business", perm: "billing.access" },
+    { id: "licenses", label: "Product licenses", sec: "Business", perm: "licenses.access" },
+    { id: "docs", label: "Quotations & letters", sec: "Business", perm: ["docs.quotes", "docs.letters"] },
+    { id: "users", label: "Users & rights", sec: "Admin", perm: "users.manage" },
+    { id: "activity", label: "Activity log", sec: "Admin", perm: "activity.view" }
   ];
   function has(p) { return (ME.perms || []).indexOf(p) >= 0; }
-  function allowed(t) { return !t.perm || [].concat(t.perm).some(has); }
+  function allowed(t) { return t.show ? t.show() : !t.perm || [].concat(t.perm).some(has); }
 
   // ---------- helpers
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -66,9 +81,12 @@
   // ---------- shell
   function buildNav() {
     var h = '<div class="adm-me"><b>' + esc(ME.name || ME.username) + "</b><small>" + esc(ME.role_name || "") + "</small></div>";
+    var sec = "";
     TABS.forEach(function (t) {
       if (!allowed(t)) return;
-      h += '<button type="button" data-tab="' + t.id + '">' + esc(t.label) + (t.id === "conversations" ? '<span class="badge" id="offBadge" hidden></span>' : "") + "</button>";
+      if (t.sec && t.sec !== sec) { sec = t.sec; h += '<span class="navsec">' + esc(sec) + "</span>"; }
+      h += '<button type="button" data-tab="' + t.id + '">' + esc(t.label) + (t.id === "conversations" ? '<span class="badge" id="offBadge" hidden></span>' : "") +
+        (t.id === "approvals" && HR && HR.approvals_pending ? '<span class="badge">' + HR.approvals_pending + "</span>" : "") + "</button>";
     });
     h += '<span class="sp"></span><button type="button" id="admBell" aria-haspopup="true" aria-expanded="false">Notifications<span class="badge" id="bellBadge" hidden></span></button>' +
       '<div class="bellbox" id="bellBox" hidden></div><button type="button" id="admOut">Log out</button>';
@@ -565,6 +583,13 @@
     };
   }
   VIEWS.hiring = hiringView("hiring");
+  ["myattendance", "teamattendance", "myleave", "approvals", "leavesetup", "mypay", "payroll", "mytasks", "tickets", "policies", "myprofile", "employees"].forEach(function (v) {
+    VIEWS[v] = function (sub) {
+      if (!window.ATE_HRMS) { main.innerHTML = '<p class="empty">HR module did not load. Refresh the page.</p>'; return; }
+      window.ATE_HRMS({ main: main, call: call, get: get, esc: esc, inr: inr, num: num, day: day, when: when, say: say, head: head, kpi: kpi,
+                        loading: loading, fail: fail, api: API, me: ME }, v, sub);
+    };
+  });
   VIEWS.jobs = hiringView("jobs");
 
   VIEWS.activity = function () {
@@ -616,7 +641,8 @@
   get("/me").then(function (d) {
     if (!d || !d.employee) { location.replace(LOGIN); return; }
     ME = d.employee;
-    return get("/hr/me").then(function (h) { ME.perms = h.perms || []; ME.role_name = h.role_name; }, function () { ME.perms = []; }).then(function () {
+    return get("/hr/me").then(function (h) { ME.perms = h.perms || []; ME.role_name = h.role_name; }, function () { ME.perms = []; })
+      .then(function () { return get("/hrms/me").then(function (x) { HR = x; }, function () { HR = null; }); }).then(function () {
       buildNav();
       startIdle();
       loadBell();

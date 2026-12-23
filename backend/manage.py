@@ -121,7 +121,9 @@ def main(argv):
                 return
             sample = {"name": "Test Candidate", "email": argv[1], "ref": "AGL-TEST-00000"}
             ok = hiring_mail.thank_you(sample, "HR Executive (AG100)")
-            print("Mail sent to %s" % argv[1] if ok else "Mail NOT sent. Check SMTP_* in backend/.env and the API log.")
+            print("Mail sent to %s" % argv[1] if ok else "Mail NOT sent: %s\nSMTP_HOST=%s SMTP_PORT=%s SMTP_USER=%s SMTP_FROM=%s"
+                  % (hiring_mail.last_error, os.environ.get("SMTP_HOST"), os.environ.get("SMTP_PORT"),
+                     os.environ.get("SMTP_USER"), os.environ.get("SMTP_FROM")))
         elif cmd == "hiring-followup":
             import app as _app
             import hiring

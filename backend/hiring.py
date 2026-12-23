@@ -621,7 +621,8 @@ def register(app, db, get_session, audit, data_dir):
         rows = conn.execute(
             """SELECT n.*, (SELECT 1 FROM staff_notification_reads r WHERE r.notif_id=n.id AND r.employee_id=?) AS seen
                FROM staff_notifications n ORDER BY n.id DESC LIMIT 200""", (e["id"],)).fetchall()
-        out = [dict(r) for r in rows if not r["perm"] or r["perm"] in e["perms"]]
+        out = [dict(r) for r in rows if (not r["perm"] or r["perm"] in e["perms"])
+               and (not dict(r).get("to_emp") or dict(r)["to_emp"] == e["id"])]
         return out[:limit]
 
     @app.get("/api/hr/notifications")

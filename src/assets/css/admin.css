@@ -223,3 +223,40 @@ textarea.lbody{font-family:inherit;line-height:1.55}
 .rall{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
 .rall input{width:14px;height:14px;accent-color:#0b6f6a}
 .amodal .frm{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+/* ---- HRMS ---- */
+.adm-nav .navsec{color:#7fd9cf;font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;padding:12px 12px 4px;opacity:.85}
+.vtop{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.vtop>div:first-child{flex:1;min-width:240px}
+.vtop-r{display:flex;gap:8px;align-items:center;padding-top:4px}
+.vtop-r input,.vtop-r select{font:inherit;font-size:13px;padding:8px 10px;border:1px solid #cfe1df;border-radius:9px;background:#fff}
+.card.today{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;background:linear-gradient(135deg,#ffffff,#effcfa)}
+.card.today small{display:block;color:#5b7a80;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+.card.today b{display:block;font-size:22px;font-family:Outfit,system-ui,sans-serif;color:#0a3d44;margin:4px 0}
+.abtn.big{font-size:15px;padding:13px 26px;border-radius:12px}
+.abtn.r2{background:#c2410c}.abtn.r2:hover{background:#9a3412}
+.lbal{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;margin-bottom:16px}
+.appr{display:flex;justify-content:space-between;gap:14px;align-items:center;flex-wrap:wrap}
+.appr-l{flex:1;min-width:240px;font-size:13.5px;line-height:1.6}
+.appr-r{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.appr-r input{font:inherit;font-size:13px;padding:7px 10px;border:1px solid #cfe1df;border-radius:9px;width:180px}
+.cardh{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}.cardh h3{margin:0}
+.chips2{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.hchip{display:inline-flex;align-items:center;gap:6px;background:#f1faf8;border:1px solid #d3ebe7;border-radius:999px;padding:4px 6px 4px 12px;font-size:12.5px}
+.hchip button{all:unset;cursor:pointer;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;color:#b42318;font-weight:700}
+.hchip button:hover{background:#fde8e6}
+.split2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:10px 0}
+.tbl.mini{min-width:0;border:1px solid #e3efee;border-radius:10px;overflow:hidden}
+.tbl.mini tr.tot td{font-weight:700;background:#f1faf8}
+.sline{display:grid;grid-template-columns:1fr 120px;gap:6px;margin-bottom:6px}
+.sline input{font:inherit;font-size:13px;padding:7px 9px;border:1px solid #cfe1df;border-radius:8px;min-width:0}
+.pols{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.card.pol{all:unset;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;cursor:pointer;background:#fff;border-radius:14px;padding:16px;border:1px solid #e3efee;box-shadow:0 1px 3px rgba(8,50,60,.08)}
+.card.pol:hover{border-color:#2de2d0}.card.pol:focus-visible{outline:2px solid #0b6f6a}
+.card.pol b{font-size:15px;color:#0a3d44}
+.polbody{font-size:14px;line-height:1.65;max-height:60vh;overflow:auto}
+.polbody p{margin:0 0 10px}
+.chks{display:flex;flex-wrap:wrap;gap:6px 16px}
+.flab{display:block;font-size:11.5px;font-weight:600;color:#5b7a80;margin-bottom:6px}
+.amodal.wide .cdrawer-in{width:min(860px,100%)}
+.assign{white-space:pre-wrap;font-size:13.5px;line-height:1.55}
+@media (max-width:860px){.adm-nav .navsec{display:none}.split2{grid-template-columns:1fr}}

@@ -19,6 +19,7 @@ from email.utils import formataddr, make_msgid, parseaddr
 SITE = "https://agiletechexpert.com"
 COMPANY = "Agile Tech Experts Pvt. Ltd."
 FOLLOWUP_DAYS = int(os.environ.get("HIRING_FOLLOWUP_DAYS", "7") or 0)
+last_error = ""
 
 
 def smtp_ready():
@@ -69,7 +70,9 @@ def send(to, subject, text, html_body=None, candidate=False):
             s.send_message(msg)
         return True
     except Exception as ex:  # never break the request because of mail
-        print("mail to %s failed: %s" % (to, ex.__class__.__name__), flush=True)
+        global last_error
+        last_error = "%s: %s" % (ex.__class__.__name__, str(ex)[:300])
+        print("mail to %s failed: %s" % (to, last_error), flush=True)
         return False
 
 

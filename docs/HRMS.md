@@ -1,0 +1,42 @@
+# HRMS in the staff portal (2026-12-23)
+
+Code: `backend/hrms.py` (API under `/api/hrms/`), `src/assets/js/hrms.js` (screens). Rights: `backend/access.py`.
+
+## Everyone (no right needed)
+| Screen | What |
+|---|---|
+| My attendance | Check in / check out. Saves time, IP and browser location (if allowed) and labels it Office / Office (network) / Away from office (x km). Month view with hours, late marks and totals. |
+| My leave | Balance per leave type, apply (full or half day, weekly offs and holidays are not counted), cancel. Goes to the reporting manager; notification + email both ways. |
+| My pay | Published payslips (PDF on the letterhead) and Form 16. |
+| My tasks | Own to-do list; tasks given by the manager. Start, comment, mark done. |
+| Tickets | Raise a ticket; work on tickets assigned to you; resolving needs the fix written down. |
+| Policies | Read and accept. A changed policy asks everyone to accept again. |
+| My profile | See own details and documents; change own mobile, address, emergency contact. |
+
+## Managers (someone reports to them) and management (`approvals.all`)
+- **Approvals**: leave requests of their team (management and admin: everyone). Nobody approves their own leave.
+- **Team attendance**: who is in, late, on leave or absent on a day.
+- Give tasks to their team.
+
+## HR rights
+| Right | Screen |
+|---|---|
+| `hr.employees` | Employees: code, work email, joining date, PAN, UAN, ESIC, bank, exit date, onboarding checklist, documents (PDF/JPG/PNG, checked). |
+| `hr.attendance` | Team attendance for everyone: correct any day, import the biometric CSV (`code,date,in,out`), office location / IPs, shift time, weekly off, 2nd and 4th Saturday. |
+| `hr.leave` | Leave setup: leave types (code, days a year, paid, half day, carry forward, active) add/edit/delete, holidays, everyone's balance, add/remove days with a reason, cancel any leave. |
+| `hr.payroll` | Payroll: CTC per person (history kept, effective date) with live breakup, rates (basic %, HRA %, PF, ESI, professional tax), make payslips for a month from attendance and leave, edit paid days or any line, publish (notification + email), unpublish, delete drafts, Form 16 upload. |
+| `hr.policies` | Write, publish, attach PDF, see who accepted. |
+| `tasks.manage` | Give tasks to anyone, see all tasks. |
+| `tickets.manage` | Ticket queue, assign, priority, delete. |
+
+## Salary maths (all editable)
+Monthly CTC = annual / 12. Basic = 50% of it, HRA = 40% of basic. Employer PF = 12% of basic up to the ₹15,000 wage limit,
+inside CTC. If gross ≤ ₹21,000 and ESI is on, employer ESI 3.25% is also inside CTC. Special allowance = the rest.
+Employee deductions: PF 12%, ESI 0.75%, professional tax (UP: none), TDS as set per person.
+Paid days = days in month − loss of pay (unpaid leave + working days with no check-in and no leave, up to today);
+days before joining or after exit are not paid. Earnings are prorated by paid days.
+
+## Mail
+Leave requests and decisions, task and ticket assignment, payslips and Form 16 send an email when the person has a
+work email in Employees and SMTP works (`venv/bin/python manage.py test-mail you@example.com` shows the exact error).
+Everything also shows in the portal's Notifications for that person only.

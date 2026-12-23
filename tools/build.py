@@ -51,7 +51,7 @@ BASE = SITE["base_url"].rstrip("/")
 # Cache-busting version: short hash of the CSS/JS so browsers refetch when they change
 import hashlib as _hashlib
 _assets_blob = b""
-for _f in ["css/site.css", "js/site.js", "js/chat.js", "css/careers.css", "js/careers.js", "js/hiring.js", "css/admin.css", "js/admin.js", "js/billing.js", "js/licenses.js", "js/docs.js"]:
+for _f in ["css/site.css", "js/site.js", "js/chat.js", "css/careers.css", "js/careers.js", "js/hiring.js", "js/hrms.js", "css/admin.css", "js/admin.js", "js/billing.js", "js/licenses.js", "js/docs.js"]:
     try:
         _assets_blob += (SRC / "assets" / _f).read_bytes()
     except OSError:
@@ -1186,6 +1186,7 @@ def page_admin():
 <script src="{c.asset('js/licenses.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/docs.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/hiring.js')}?v={ASSET_VER}" defer></script>
+<script src="{c.asset('js/hrms.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/admin.js')}?v={ASSET_VER}" defer></script>'''
     return c, layout(c, title="Staff Portal", description="Agile Tech Expert staff and admin portal.", body=body, noindex=True)
 
