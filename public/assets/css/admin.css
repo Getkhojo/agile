@@ -211,3 +211,15 @@ textarea.lbody{font-family:inherit;line-height:1.55}
 .app-mails{margin:6px 0 12px}
 @media (max-width:860px){.pwbox input{width:100px}.tbl td.msgc{min-width:140px}}
 .tbl td.empty{text-align:center}
+.idlebox{align-items:center;justify-content:center;z-index:400}
+.idle-in{background:#fff;border-radius:16px;padding:22px 24px;width:min(420px,92vw);box-shadow:0 20px 60px rgba(0,0,0,.3)}
+.idle-in b{font-size:17px}.idle-in p{font-size:14px;color:#28474e;margin:8px 0 4px}
+.idle-in .bar.end .abtn{margin-left:6px}
+.addcard summary{cursor:pointer;font-size:15px;color:#0a3d44;list-style:none}
+.addcard summary::-webkit-details-marker{display:none}
+.addcard[open] summary{margin-bottom:14px}
+.adminchk{margin:14px 0 4px!important}
+.rbox h4{margin:14px 0 2px;font-size:14px}.rbox h4 .muted2{font-weight:400;font-size:12px;display:block;margin-top:2px}
+.rall{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.rall input{width:14px;height:14px;accent-color:#0b6f6a}
+.amodal .frm{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}

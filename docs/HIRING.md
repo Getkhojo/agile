@@ -4,10 +4,14 @@
 - `/careers/` lists every job post that is **open** (and not past its last date). Paused, closed and filled posts disappear at once.
 - `/careers/apply/?job=AG101` is the form for one post. This is the link to share on LinkedIn (Portal > Job posts > Copy link).
 - Form steps: about you · education, experience and salary (₹ lakh per year) · screening (common + role questions) ·
-  English test (12 questions, timed, scored on the server; the answer key never reaches the browser) · rapid round and assignment ·
+  English test (12 questions, 5 minutes on the server's clock, scored on the server; the answer key never reaches the browser;
+  over time = answers cleared and the test starts again; a reload does not reset the clock; answers are signed by the server
+  and cannot be changed later) · rapid round and assignment ·
   1-minute video (record in the browser, or upload; delete and redo allowed) and CV (PDF or .docx, 5 MB) · declaration ·
   "I am not a robot".
-- The draft (not the files) is kept in the browser for 3 days, so a refresh does not lose answers.
+- The draft (not the files) is kept in the browser for 3 days, so a refresh does not lose answers. Steps already reached can be
+  opened again from the step bar; Back never clears anything. If the server finds a problem on submit, the form opens that step,
+  marks the field and shows a pop-up. The CV is checked on the server as soon as it is chosen (pop-up if refused).
 - One application per email per post in 60 days; 6 applications per hour per connection.
 - Questions live in `backend/hiring_questions.py` (one set per profile: AG100 HR Executive, AG101 Digital Marketing & Freelance BD,
   AG102 IT Sales, AG103 Business Executive). A new post can reuse any set, or use the common questions only.
@@ -19,7 +23,7 @@
 | (inside Hiring) | `hiring.manage` | status (new, shortlisted, interview, selected, on hold, rejected), 1–5 stars, notes |
 | (inside Hiring) | `hiring.delete` | remove an application with its CV and video |
 | Job posts | `jobs.manage` | create, edit, pause, mark filled, close, open again; copy the LinkedIn link |
-| Users & rights | `users.manage` (roles: admin only) | roles with rights, extra rights per person (see BACKEND.md) |
+| Users & rights | `users.manage` | rights ticked per person, reports-to manager (see BACKEND.md) |
 
 Admins have every right. A post is marked **filled** automatically when the applications marked "selected" reach its openings.
 Notifications (Portal > Notifications): new job posts go to every employee; new applications go to those with `hiring.view`.

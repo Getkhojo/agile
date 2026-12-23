@@ -15,6 +15,7 @@ Endpoints:
 
 Create users with manage.py (see docs/BACKEND.md). Config: see .env.example.
 """
+import contextvars
 import csv
 import io
 import json
@@ -71,6 +72,12 @@ PHONE_RE = re.compile(r"^[+0-9][0-9\s-]{7,15}$")
 
 app = FastAPI(title="Agile Tech Expert API", docs_url=None, redoc_url=None, openapi_url=None)
 
+
+@app.middleware("http")
+async def _mark_background(request: Request, call_next):
+    _background.set(request.headers.get("x-background") == "1")
+    return await call_next(request)
+
 _lead_hits = defaultdict(deque)
 _assist_hits = defaultdict(deque)
 _login_hits = defaultdict(deque)
@@ -107,6 +114,8 @@ def init_db():
             """CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY, user_type TEXT NOT NULL, user_id INTEGER NOT NULL,
                 created_at TEXT, expires_at TEXT NOT NULL)""")
+        if "last_seen" not in [r[1] for r in conn.execute("PRAGMA table_info(sessions)")]:
+            conn.execute("ALTER TABLE sessions ADD COLUMN last_seen TEXT")
         conn.commit()
 
 
@@ -129,14 +138,23 @@ def verify_pw(pw, stored):
         return False
 
 
-def create_session(user_type, user_id, days):
+def create_session(user_type, user_id, days, hours=None):
     tok = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
+    life = timedelta(hours=hours) if hours else timedelta(days=days)
     with closing(db()) as conn:
-        conn.execute("INSERT INTO sessions (token,user_type,user_id,created_at,expires_at) VALUES (?,?,?,?,?)",
-                     (tok, user_type, user_id, now.isoformat(), (now + timedelta(days=days)).isoformat()))
+        conn.execute("DELETE FROM sessions WHERE expires_at<?", (now.isoformat(),))
+        conn.execute("INSERT INTO sessions (token,user_type,user_id,created_at,expires_at,last_seen) VALUES (?,?,?,?,?,?)",
+                     (tok, user_type, user_id, now.isoformat(), (now + life).isoformat(), now.isoformat()))
         conn.commit()
     return tok
+
+
+# Staff sessions end after IDLE minutes without the person doing anything (background checks such as the
+# notification bell send "X-Background: 1" and do not count), and after at most EMP_SESSION_HOURS.
+IDLE_MINUTES = int(os.environ.get("ATE_IDLE_MINUTES", "30") or 30)
+EMP_SESSION_HOURS = int(os.environ.get("ATE_EMP_SESSION_HOURS", "12") or 12)
+_background = contextvars.ContextVar("ate_background", default=False)
 
 
 def get_session(token):
@@ -144,13 +162,23 @@ def get_session(token):
         return None
     with closing(db()) as conn:
         r = conn.execute("SELECT * FROM sessions WHERE token=?", (token,)).fetchone()
-    if not r:
-        return None
-    try:
-        if datetime.fromisoformat(r["expires_at"]) < datetime.now(timezone.utc):
+        if not r:
             return None
-    except Exception:
-        return None
+        now = datetime.now(timezone.utc)
+        try:
+            if datetime.fromisoformat(r["expires_at"]) < now:
+                return None
+            if r["user_type"] == "employee":
+                seen = datetime.fromisoformat(r["last_seen"] or r["created_at"])
+                if now - seen > timedelta(minutes=IDLE_MINUTES):
+                    conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+                    conn.commit()
+                    return None
+                if not _background.get() and (now - seen).total_seconds() > 30:
+                    conn.execute("UPDATE sessions SET last_seen=? WHERE token=?", (now.isoformat(), token))
+                    conn.commit()
+        except Exception:
+            return None
     return r
 
 
@@ -465,11 +493,16 @@ def do_login(kind, body, request, response):
         row = conn.execute("SELECT * FROM %s WHERE username=? AND active=1" % table, (u,)).fetchone()
     if not row or not verify_pw(body.password, row["password_hash"]):
         raise HTTPException(status_code=401, detail="That ID and password don't match.")
-    days = 30 if body.remember else 1
-    tok = create_session(kind, row["id"], days)
     cookie = "ate_emp" if kind == "employee" else "ate_cli"
-    response.set_cookie(cookie, tok, max_age=days * 86400, httponly=True,
-                        secure=COOKIE_SECURE, samesite="lax", path="/")
+    if kind == "employee":
+        # staff: browser-session cookie (gone when the browser closes), idle logout, no "remember me"
+        tok = create_session(kind, row["id"], 1, hours=EMP_SESSION_HOURS)
+        response.set_cookie(cookie, tok, httponly=True, secure=COOKIE_SECURE, samesite="lax", path="/")
+    else:
+        days = 30 if body.remember else 1
+        tok = create_session(kind, row["id"], days)
+        response.set_cookie(cookie, tok, max_age=days * 86400, httponly=True,
+                            secure=COOKIE_SECURE, samesite="lax", path="/")
     return {"ok": True, "redirect": "/portal/admin/" if kind == "employee" else "/portal/client/home/"}
 
 

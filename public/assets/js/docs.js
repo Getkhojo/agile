@@ -30,11 +30,14 @@
   function placeholders(text) { var m = String(text).match(/\[[^\]]{2,40}\]/g); return m ? m.filter(function (x, i, a) { return a.indexOf(x) === i; }) : []; }
 
   function shell(inner) {
-    var tabs = SUBS.map(function (t) { return '<button type="button" class="abtn ' + (t.id === S.sub ? "" : "g") + '" data-dsub="' + t.id + '">' + K.esc(t.label) + "</button>"; }).join("");
+    var tabs = SUBS.filter(allowedSub).map(function (t) { return '<button type="button" class="abtn ' + (t.id === S.sub ? "" : "g") + '" data-dsub="' + t.id + '">' + K.esc(t.label) + "</button>"; }).join("");
     K.main.innerHTML = K.head("Quotations & letters", "Quotations and letters on the company letterhead, and blank letterheads. Every document gets a number and is recorded with who made it, for whom and why.") +
       '<div class="bar bsubs">' + tabs + "</div>" + inner;
   }
+  var NEED = { quote: "docs.quotes", proposal: "docs.quotes", letter: "docs.letters", blank: "docs.letters" };
+  function allowedSub(t) { var id = t.id || t; return !NEED[id] || ((K.me && K.me.perms) || []).indexOf(NEED[id]) >= 0; }
   function go(sub, arg) {
+    if (!allowedSub(sub)) sub = "register";
     S.sub = sub; S.click = S.change = S.input = null;
     K.main.onclick = function (e) { var b = e.target.closest("[data-dsub]"); if (b) { go(b.getAttribute("data-dsub")); return; } if (S.click) S.click(e); };
     K.main.onchange = function (e) { if (S.change) S.change(e); };

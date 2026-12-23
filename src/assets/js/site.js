@@ -200,6 +200,7 @@
   /* ---------- Portal login ---------- */
   document.querySelectorAll("form[data-auth]").forEach(function (form) {
     var status = form.querySelector(".status");
+    if (/[?&]timeout=1/.test(location.search)) { status.hidden = false; status.className = "status"; status.textContent = "You were signed out after 30 minutes without activity. Please sign in again."; }
     var who = form.getAttribute("data-auth");
     form.addEventListener("submit", function (e) {
       e.preventDefault();

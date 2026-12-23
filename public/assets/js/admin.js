@@ -17,14 +17,14 @@
     { id: "usage", label: "AI usage & cost", perm: "usage.view" },
     { id: "billing", label: "Billing & inventory", perm: "billing.access" },
     { id: "licenses", label: "Product licenses", perm: "licenses.access" },
-    { id: "docs", label: "Quotations & letters", perm: "docs.access" },
+    { id: "docs", label: "Quotations & letters", perm: ["docs.quotes", "docs.letters"] },
     { id: "hiring", label: "Hiring", perm: "hiring.view" },
     { id: "jobs", label: "Job posts", perm: "jobs.manage" },
     { id: "users", label: "Users & rights", perm: "users.manage" },
     { id: "activity", label: "Activity log", perm: "activity.view" }
   ];
   function has(p) { return (ME.perms || []).indexOf(p) >= 0; }
-  function allowed(t) { return !t.perm || has(t.perm); }
+  function allowed(t) { return !t.perm || [].concat(t.perm).some(has); }
 
   // ---------- helpers
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -36,10 +36,12 @@
     return d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   }
   function day(s) { var d = new Date(s); return isNaN(d) ? esc(s) : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }); }
-  function call(method, path, body) {
+  function call(method, path, body, background) {
+    var hd = body ? { "Content-Type": "application/json" } : {};
+    if (background) hd["X-Background"] = "1";
     return fetch(API + path, {
       method: method, credentials: "include",
-      headers: body ? { "Content-Type": "application/json" } : {},
+      headers: hd,
       body: body ? JSON.stringify(body) : undefined
     }).then(function (r) {
       if (r.status === 401) { location.replace(LOGIN); throw new Error("signed out"); }
@@ -82,7 +84,7 @@
   // ---------- notifications (new job posts for everyone; new applications for those with the hiring right)
   var bellItems = [];
   function loadBell() {
-    get("/hr/notifications").then(function (d) {
+    call("GET", "/hr/notifications", null, true).then(function (d) {
       bellItems = d.items;
       var b = document.getElementById("bellBadge");
       if (b) { b.hidden = !d.unread; b.textContent = d.unread; }
@@ -353,17 +355,23 @@
     load();
   };
 
-  // ---------- Users & rights: team logins, roles with rights, client logins
-  function rightsGrid(catalog, checked, locked, name) {
+  // ---------- Users & rights: team logins with per-person rights and reporting manager, client logins
+  function rightsGrid(catalog, checked, name, allowedKeys) {
     var groups = {};
     catalog.forEach(function (c) { (groups[c.group] = groups[c.group] || []).push(c); });
     return '<div class="rgrid">' + Object.keys(groups).map(function (g) {
-      return '<fieldset class="rgrp"><legend>' + esc(g) + "</legend>" + groups[g].map(function (c) {
-        var lock = locked && locked.indexOf(c.key) >= 0, on = lock || checked.indexOf(c.key) >= 0;
-        return '<label class="rchk' + (lock ? " lock" : "") + '"><input type="checkbox" name="' + name + '" value="' + c.key + '"' + (on ? " checked" : "") + (lock ? " disabled" : "") +
-          "><span>" + esc(c.label) + (lock ? ' <em>from role</em>' : "") + "</span></label>";
+      return '<fieldset class="rgrp"><legend><label class="rall"><input type="checkbox" data-rall> ' + esc(g) + "</label></legend>" + groups[g].map(function (c) {
+        var off = allowedKeys && allowedKeys.indexOf(c.key) < 0;
+        return '<label class="rchk' + (off ? " lock" : "") + '"><input type="checkbox" name="' + name + '" value="' + c.key + '"' + (checked.indexOf(c.key) >= 0 ? " checked" : "") +
+          (off ? " disabled" : "") + "><span>" + esc(c.label) + "</span></label>";
       }).join("") + "</fieldset>";
     }).join("") + "</div>";
+  }
+  function bindGrid(root) {
+    root.addEventListener("change", function (e) {
+      if (!e.target.hasAttribute("data-rall")) return;
+      e.target.closest("fieldset").querySelectorAll("input[name]:not(:disabled)").forEach(function (c) { c.checked = e.target.checked; });
+    });
   }
   function modal(html) {
     var m = document.createElement("div");
@@ -377,53 +385,75 @@
     loading();
     get("/admin/users").then(function (d) {
       CLIENTS = d.clients;
-      var isAdmin = d.me.is_admin, tab = ["team", "roles", "clients"].indexOf(sub) >= 0 ? sub : "team";
-      var roleById = {}; d.roles.forEach(function (r) { roleById[r.id] = r; });
-      function canGive(r) { return isAdmin || r.perms.every(function (p) { return d.me.perms.indexOf(p) >= 0; }); }
-      function roleOptions(sel, admin) {
-        return (isAdmin ? '<option value="0"' + (admin ? " selected" : "") + ">Admin (everything)</option>" : "") +
-          d.roles.map(function (r) {
-            return '<option value="' + r.id + '"' + (!admin && sel === r.id ? " selected" : "") + (canGive(r) ? "" : " disabled") + ">" + esc(r.name) + "</option>";
-          }).join("") + (sel == null && !admin ? '<option value="" selected>Old access (pick a role)</option>' : "");
+      var isAdmin = d.me.is_admin, tab = sub === "clients" ? "clients" : "team";
+      var byId = {}; d.employees.forEach(function (u) { byId[u.id] = u; });
+      var giveable = isAdmin ? null : d.me.perms;
+      function mgrOptions(sel, self) {
+        return '<option value="">No manager (reports to admin)</option>' + d.employees.filter(function (u) { return u.active && u.id !== self; }).map(function (u) {
+          return '<option value="' + u.id + '"' + (u.id === sel ? " selected" : "") + ">" + esc(u.name || u.username) + (u.designation ? " · " + esc(u.designation) : "") + "</option>";
+        }).join("");
       }
-      var h = head("Users & rights", "Logins for your team and clients. Each team member gets a role (a set of rights); you can tick extra rights for one person. People only see the sections they have rights for.") +
-        '<div class="seg" role="tablist">' + [["team", "Team (" + d.employees.length + ")"], ["roles", "Roles & rights (" + d.roles.length + ")"], ["clients", "Clients (" + d.clients.length + ")"]].map(function (t) {
+      function personForm(u) {
+        var adm = u && u.role === "admin";
+        return '<div class="frm">' +
+          (u ? "" : '<label>Username<input name="username" required placeholder="e.g. riya" autocomplete="off"></label>') +
+          '<label>Full name<input name="name" value="' + esc(u ? u.name : "") + '" placeholder="Riya Sharma"></label>' +
+          '<label>Designation<input name="designation" value="' + esc(u ? u.designation || "" : "") + '" placeholder="e.g. HR & Accounts Executive"></label>' +
+          (u ? "" : '<label>Password (min 8)<input name="password" type="password" required autocomplete="new-password"></label>') +
+          '<label>Reports to<select name="reports_to">' + mgrOptions(u ? u.reports_to : null, u ? u.id : -1) + "</select></label>" +
+          (u ? "" : '<label>Copy rights from<select name="copyfrom"><option value="">Nobody (tick below)</option>' + d.employees.filter(function (x) { return x.role !== "admin"; }).map(function (x) {
+            return '<option value="' + x.id + '">' + esc(x.name || x.username) + "</option>"; }).join("") + "</select></label>") +
+          "</div>" +
+          (isAdmin ? '<label class="chk adminchk"><input type="checkbox" name="admin"' + (adm ? " checked" : "") + '> Admin: full access to everything (rights below are not needed)</label>' : "") +
+          '<div class="rbox"' + (adm ? " hidden" : "") + '><h4>Rights <span class="muted2">Everyone also sees their own attendance, leave, payslips, Form 16, tasks and tickets without any right.</span></h4>' +
+          rightsGrid(d.catalog, u ? u.rights : [], "perm", giveable) + "</div>";
+      }
+      function readPerson(root) {
+        var o = {};
+        root.querySelectorAll("input[name],select[name]").forEach(function (f) {
+          if (f.name === "perm" || f.name === "copyfrom") return;
+          o[f.name] = f.type === "checkbox" ? f.checked : f.value.trim();
+        });
+        o.reports_to = o.reports_to ? Number(o.reports_to) : null;
+        o.perms = Array.prototype.map.call(root.querySelectorAll("input[name=perm]:checked"), function (c) { return c.value; });
+        if (!isAdmin) delete o.admin;
+        return o;
+      }
+      function wirePerson(root) {
+        bindGrid(root);
+        var ad = root.querySelector("input[name=admin]"), rb = root.querySelector(".rbox");
+        if (ad) ad.addEventListener("change", function () { rb.hidden = ad.checked; });
+        var cf = root.querySelector("select[name=copyfrom]");
+        if (cf) cf.addEventListener("change", function () {
+          var src = byId[cf.value]; if (!src) return;
+          root.querySelectorAll("input[name=perm]").forEach(function (c) { if (!c.disabled) c.checked = src.rights.indexOf(c.value) >= 0; });
+        });
+      }
+
+      var h = head("Users & rights", "Make a login, then tick exactly what this person may do. Rights are per person, so one person can do HR and accounts together. Set who they report to: their leave and other requests go to that manager.") +
+        '<div class="seg" role="tablist">' + [["team", "Team (" + d.employees.length + ")"], ["clients", "Clients (" + d.clients.length + ")"]].map(function (t) {
           return '<a role="tab" href="#users/' + t[0] + '" aria-selected="' + (tab === t[0]) + '">' + esc(t[1]) + "</a>";
         }).join("") + "</div>";
 
       if (tab === "team") {
-        h += '<div class="card"><h3>Add a team member</h3><form class="frm" id="fe" autocomplete="off">' +
-          '<label>Username<input name="username" required placeholder="e.g. riya"></label><label>Full name<input name="name" placeholder="Riya Sharma"></label>' +
-          '<label>Password (min 8)<input name="password" type="password" required autocomplete="new-password"></label>' +
-          '<label>Role<select name="role_id" required><option value="" disabled selected>Choose a role</option>' + roleOptions(-1, false) + "</select></label>" +
-          '<button class="abtn" type="submit">Create login</button></form><p class="msg" id="fem"></p></div>';
-        h += '<div class="tblw"><table class="tbl team"><thead><tr><th>Team member</th><th>Role</th><th>Rights</th><th>Status</th><th>Password</th><th class="acts">Actions</th></tr></thead><tbody>';
+        h += '<details class="card addcard"><summary><b>+ Add a team member</b></summary><form id="fe" autocomplete="off">' + personForm(null) +
+          '<div class="bar end"><button class="abtn" type="submit">Create login</button></div><p class="msg" id="fem"></p></form></details>';
+        h += '<div class="tblw"><table class="tbl team"><thead><tr><th>Team member</th><th>Reports to</th><th>Access</th><th>Status</th><th>Password</th><th class="acts">Actions</th></tr></thead><tbody>';
         d.employees.forEach(function (u) {
           var self = u.id === d.me.id, adm = u.role === "admin";
-          var locked = (self && !isAdmin) || (!isAdmin && adm);
-          h += '<tr data-uid="' + u.id + '"><td><b>' + esc(u.name || u.username) + "</b>" + (self ? ' <span class="pill">you</span>' : "") + '<br><span class="muted2">' + esc(u.username) + "</span></td>" +
-            "<td>" + (locked || (self && adm) ? '<span class="pill ' + (adm ? "voice" : "") + '">' + esc(u.role_name) + "</span>"
-              : '<select data-e-role="' + u.id + '">' + roleOptions(u.role_id, adm) + "</select>") + "</td>" +
-            '<td><button class="abtn g sm" type="button" data-e-rights="' + u.id + '"' + (locked || adm ? " disabled" : "") + ">" + (adm ? "All rights" : u.rights.length + " rights" + (u.extra.length ? " (+" + u.extra.length + " extra)" : "")) + "</button></td>" +
+          var locked = !isAdmin && (adm || self || u.rights.some(function (p) { return d.me.perms.indexOf(p) < 0; }));
+          h += "<tr><td><b>" + esc(u.name || u.username) + "</b>" + (self ? ' <span class="pill">you</span>' : "") + '<br><span class="muted2">' + esc(u.username) +
+            (u.designation ? " · " + esc(u.designation) : "") + (u.team_size ? " · team of " + u.team_size : "") + "</span></td>" +
+            "<td>" + (u.reports_to ? esc(u.manager_name || u.manager_username) : '<span class="muted2">—</span>') + "</td>" +
+            "<td>" + (adm ? '<span class="pill voice">Admin · everything</span>' : '<span class="pill">' + u.rights.length + " rights</span>") + "</td>" +
             "<td>" + (u.active ? '<span class="pill good">Active</span>' : '<span class="pill off">Disabled</span>') + "</td>" +
-            '<td><div class="pwbox"><input type="password" data-e-pw="' + u.id + '" placeholder="New password" autocomplete="new-password"' + (locked && !self ? " disabled" : "") + '><button class="abtn g sm" type="button" data-e-pwsave="' + u.id + '"' + (locked && !self ? " disabled" : "") + ">Set</button></div></td>" +
-            '<td class="acts">' + (self || locked ? "" : '<button class="abtn sm ' + (u.active ? "g" : "") + '" type="button" data-e-active="' + u.id + '" data-v="' + (u.active ? 0 : 1) + '">' + (u.active ? "Disable" : "Enable") + "</button>") +
+            '<td><div class="pwbox"><input type="password" data-e-pw="' + u.id + '" placeholder="New password" autocomplete="new-password"' + (locked && !self ? " disabled" : "") +
+            '><button class="abtn g sm" type="button" data-e-pwsave="' + u.id + '"' + (locked && !self ? " disabled" : "") + ">Set</button></div></td>" +
+            '<td class="acts"><button class="abtn sm" type="button" data-e-edit="' + u.id + '"' + (locked || (self && !isAdmin) ? " disabled" : "") + ">Edit</button>" +
+            (self || locked ? "" : ' <button class="abtn sm g" type="button" data-e-active="' + u.id + '" data-v="' + (u.active ? 0 : 1) + '">' + (u.active ? "Disable" : "Enable") + "</button>") +
             (isAdmin && !self ? ' <button class="abtn r sm" type="button" data-e-del="' + u.id + '">Delete</button>' : "") + "</td></tr>";
         });
         h += '</tbody></table></div><p class="msg" id="tem"></p>';
-      }
-
-      if (tab === "roles") {
-        h += isAdmin ? '<div class="bar"><button class="abtn" type="button" id="rnew">+ New role</button><span class="muted2">Example: HR Executive, Sr HR Manager, Sales Executive, Support.</span></div>'
-          : '<p class="note">Only the admin can create or change roles. You can give team members any role whose rights you have yourself.</p>';
-        h += '<div class="roles">' + d.roles.map(function (r) {
-          return '<div class="card role" data-role="' + r.id + '"><div class="role-top"><div><h3>' + esc(r.name) + '</h3><span class="muted2">' + esc(r.description || "") + "</span></div>" +
-            '<span class="pill">' + r.users + (r.users === 1 ? " person" : " people") + "</span></div>" +
-            '<div class="role-rights">' + (r.perms.length ? r.perms.map(function (p) {
-              var c = d.catalog.filter(function (x) { return x.key === p; })[0]; return '<span class="rtag">' + esc(c ? c.label : p) + "</span>";
-            }).join("") : '<span class="muted2">No rights yet</span>') + "</div>" +
-            (isAdmin ? '<div class="bar end"><button class="abtn g sm" type="button" data-r-edit="' + r.id + '">Edit</button><button class="abtn r sm" type="button" data-r-del="' + r.id + '">Delete</button></div>' : "") + "</div>";
-        }).join("") + "</div>" + '<p class="msg" id="rmsg"></p>';
       }
 
       if (tab === "clients") {
@@ -440,69 +470,50 @@
             (u.phone ? '<br><a href="tel:' + esc(u.phone) + '">' + esc(u.phone) + "</a>" : "") + (u.email ? '<br><span class="muted2">' + esc(u.email) + "</span>" : "") +
             '</td><td class="num">' + inr(u.due) + "</td><td>" + (u.active ? '<span class="pill good">Active</span>' : '<span class="pill off">Disabled</span>') +
             '</td><td><div class="pwbox"><input type="password" data-c-pw="' + u.id + '" placeholder="New password" autocomplete="new-password"><button class="abtn g sm" type="button" data-c-pwsave="' + u.id + '">Set</button></div></td>' +
-            '<td class="acts"><button class="abtn sm ' + (u.active ? "g" : "") + '" type="button" data-c-active="' + u.id + '" data-v="' + (u.active ? 0 : 1) + '">' + (u.active ? "Disable" : "Enable") + "</button>" +
+            '<td class="acts"><button class="abtn sm g" type="button" data-c-active="' + u.id + '" data-v="' + (u.active ? 0 : 1) + '">' + (u.active ? "Disable" : "Enable") + "</button>" +
             (isAdmin ? ' <button class="abtn r sm" type="button" data-c-del="' + u.id + '">Delete</button>' : "") + "</td></tr>";
         });
         h += '</tbody></table></div><p class="msg" id="tcm"></p>';
       }
       main.innerHTML = h;
       function again() { VIEWS.users(tab); }
-      function msgEl() { return document.getElementById(tab === "team" ? "tem" : tab === "roles" ? "rmsg" : "tcm"); }
+      function msgEl() { return document.getElementById(tab === "team" ? "tem" : "tcm"); }
 
-      function create(formId, path, msgId, fix) {
-        var f = document.getElementById(formId); if (!f) return;
+      var fe = document.getElementById("fe");
+      if (fe) {
+        wirePerson(fe);
+        fe.addEventListener("submit", function (e) {
+          e.preventDefault();
+          var b = readPerson(fe);
+          if (!b.admin && !b.perms.length && !confirm("No rights are ticked. This person will only see their own things. Create anyway?")) return;
+          call("POST", "/admin/employees", b).then(function () { say(document.getElementById("fem"), true, "Created. Share the username and password with them."); setTimeout(again, 900); })
+            .catch(function (er) { say(document.getElementById("fem"), false, er.message); });
+        });
+      }
+      var fc = document.getElementById("fc");
+      if (fc) fc.addEventListener("submit", function (e) {
+        e.preventDefault();
+        call("POST", "/admin/clients", formData(fc)).then(function () { say(document.getElementById("fcm"), true, "Created. Share the username and password with them."); setTimeout(again, 900); })
+          .catch(function (er) { say(document.getElementById("fcm"), false, er.message); });
+      });
+
+      function editPerson(u) {
+        var m = modal('<div class="cdrawer-top"><div><b style="font-size:17px">' + esc(u.name || u.username) + '</b><br><span class="muted2">' + esc(u.username) + '</span></div><button class="abtn g" type="button" data-close>Close</button></div>' +
+          '<form id="xform">' + personForm(u) + '<div class="bar end"><button class="abtn" type="submit">Save</button></div><p class="msg" id="xfm"></p></form>');
+        var f = m.querySelector("#xform"); wirePerson(f);
         f.addEventListener("submit", function (e) {
           e.preventDefault();
-          var body = formData(f); if (fix) fix(body);
-          call("POST", path, body).then(function () { say(document.getElementById(msgId), true, "Created. Share the username and password with them."); setTimeout(again, 900); })
-            .catch(function (er) { say(document.getElementById(msgId), false, er.message); });
-        });
-      }
-      create("fe", "/admin/employees", "fem", function (b) { b.role_id = b.role_id === "" || b.role_id == null ? null : Number(b.role_id); });
-      create("fc", "/admin/clients", "fcm");
-
-      function editRole(r) {
-        var m = modal('<div class="cdrawer-top"><b style="font-size:17px">' + (r ? "Edit role" : "New role") + '</b><button class="abtn g" type="button" data-close>Close</button></div>' +
-          '<form id="rform" class="rform"><label>Role name<input name="name" required maxlength="60" value="' + esc(r ? r.name : "") + '" placeholder="e.g. Sr HR Manager"></label>' +
-          '<label>Short description<input name="description" maxlength="200" value="' + esc(r ? r.description || "" : "") + '" placeholder="What this person does"></label>' +
-          "<h4>Rights</h4>" + rightsGrid(d.catalog, r ? r.perms : [], [], "perm") +
-          '<div class="bar end"><button class="abtn" type="submit">Save role</button></div><p class="msg" id="rfm"></p></form>');
-        m.querySelector("#rform").addEventListener("submit", function (e) {
-          e.preventDefault();
-          var f = e.target, perms = Array.prototype.map.call(f.querySelectorAll("input[name=perm]:checked"), function (c) { return c.value; });
-          var body = { name: f.name.value.trim(), description: f.description.value.trim(), perms: perms };
-          (r ? call("PATCH", "/admin/roles/" + r.id, body) : call("POST", "/admin/roles", body))
-            .then(function () { m.remove(); again(); }).catch(function (er) { say(m.querySelector("#rfm"), false, er.message); });
-        });
-      }
-      function editRights(u) {
-        var role = u.role_id ? roleById[u.role_id] : null, base = role ? role.perms : u.rights.filter(function (p) { return u.extra.indexOf(p) < 0; });
-        var m = modal('<div class="cdrawer-top"><div><b style="font-size:17px">' + esc(u.name || u.username) + '</b><br><span class="muted2">Role: ' + esc(u.role_name) +
-          '</span></div><button class="abtn g" type="button" data-close>Close</button></div>' +
-          '<p class="muted2">Rights from the role are fixed here (change the role or edit the role itself). Tick extra rights for this person only.</p>' +
-          '<form id="xform">' + rightsGrid(d.catalog, u.extra, base, "extra") +
-          '<div class="bar end"><button class="abtn" type="submit">Save rights</button></div><p class="msg" id="xfm"></p></form>');
-        if (!isAdmin) m.querySelectorAll("input[name=extra]").forEach(function (c) { if (d.me.perms.indexOf(c.value) < 0 && !c.checked) c.disabled = true; });
-        m.querySelector("#xform").addEventListener("submit", function (e) {
-          e.preventDefault();
-          var extra = Array.prototype.map.call(e.target.querySelectorAll("input[name=extra]:checked:not(:disabled)"), function (c) { return c.value; });
-          call("PATCH", "/admin/employees/" + u.id, { perms: extra }).then(function () { m.remove(); again(); })
+          call("PATCH", "/admin/employees/" + u.id, readPerson(f)).then(function () { m.remove(); again(); })
             .catch(function (er) { say(m.querySelector("#xfm"), false, er.message); });
         });
       }
-
-      main.onchange = function (e) {
-        var id = e.target.getAttribute("data-e-role"); if (!id) return;
-        var v = e.target.value; if (v === "") return;
-        call("PATCH", "/admin/employees/" + id, { role_id: Number(v) }).then(function () { say(msgEl(), true, "Role updated. They see the change the next time they open the portal."); setTimeout(again, 700); })
-          .catch(function (er) { say(msgEl(), false, er.message); });
-      };
       function setPw(kind, id) {
         var inp = main.querySelector("[data-" + kind + '-pw="' + id + '"]');
         call("PATCH", (kind === "e" ? "/admin/employees/" : "/admin/clients/") + id, { password: inp.value })
           .then(function () { inp.value = ""; say(msgEl(), true, "Password changed. They have been signed out and must use the new password."); })
           .catch(function (er) { say(msgEl(), false, er.message); });
       }
+      main.onchange = null;
       main.onkeydown = function (e) {
         if (e.key !== "Enter") return;
         var eid = e.target.getAttribute("data-e-pw"), cid = e.target.getAttribute("data-c-pw");
@@ -512,14 +523,7 @@
       main.onclick = function (e) {
         var t = e.target.closest("button"); if (!t) return;
         var g = function (a) { return t.getAttribute(a); };
-        if (t.id === "rnew") return editRole(null);
-        if (g("data-r-edit")) return editRole(roleById[g("data-r-edit")]);
-        if (g("data-r-del")) {
-          var r = roleById[g("data-r-del")];
-          if (!confirm("Delete the role \"" + r.name + "\"?")) return;
-          return call("DELETE", "/admin/roles/" + r.id).then(again).catch(function (er) { say(msgEl(), false, er.message); });
-        }
-        if (g("data-e-rights")) return editRights(d.employees.filter(function (u) { return u.id === Number(g("data-e-rights")); })[0]);
+        if (g("data-e-edit")) return editPerson(byId[g("data-e-edit")]);
         if (g("data-e-pwsave")) return setPw("e", g("data-e-pwsave"));
         if (g("data-c-pwsave")) return setPw("c", g("data-c-pwsave"));
         if (g("data-e-del") || g("data-c-del")) {
@@ -573,12 +577,48 @@
     }).catch(fail);
   };
 
+  // ---------- sign out after 30 minutes without any activity (shared by every open portal tab)
+  var IDLE_MS = 30 * 60000, WARN_MS = 60000, idleBox = null;
+  function touch() { try { localStorage.setItem("ate-active", String(Date.now())); } catch (e) { /* ignore */ } LAST = Date.now(); if (idleBox) { idleBox.remove(); idleBox = null; } }
+  var LAST = Date.now();
+  function lastActive() { var v = 0; try { v = Number(localStorage.getItem("ate-active")) || 0; } catch (e) { /* ignore */ } return Math.max(v, LAST); }
+  function idleCheck() {
+    var left = IDLE_MS - (Date.now() - lastActive());
+    if (left <= 0) {
+      call("POST", "/auth/logout").then(out, out);
+      return;
+    }
+    if (left <= WARN_MS && !idleBox) {
+      idleBox = document.createElement("div");
+      idleBox.className = "cdrawer idlebox";
+      idleBox.innerHTML = '<div class="idle-in" role="alertdialog" aria-live="assertive"><b>Still there?</b><p>You will be signed out in <span id="idleSec">60</span> seconds because there has been no activity. This keeps the portal safe on shared computers.</p>' +
+        '<div class="bar end"><button class="abtn g" type="button" data-idleout>Sign out now</button><button class="abtn" type="button" data-idlestay>Stay signed in</button></div></div>';
+      document.body.appendChild(idleBox);
+      idleBox.addEventListener("click", function (e) {
+        if (e.target.hasAttribute("data-idlestay")) { touch(); get("/me"); }
+        if (e.target.hasAttribute("data-idleout")) call("POST", "/auth/logout").then(out, out);
+      });
+    }
+    if (idleBox) { var sp = document.getElementById("idleSec"); if (sp) sp.textContent = Math.max(0, Math.ceil(left / 1000)); }
+    if (idleBox && left > WARN_MS) { idleBox.remove(); idleBox = null; }
+  }
+  function out() { location.replace(LOGIN + "?timeout=1"); }
+  function startIdle() {
+    touch();
+    var t = 0;
+    ["mousemove", "keydown", "click", "scroll", "touchstart"].forEach(function (ev) {
+      window.addEventListener(ev, function () { if (idleBox) return; var n = Date.now(); if (n - t > 15000) { t = n; touch(); } }, { passive: true, capture: true });
+    });
+    setInterval(idleCheck, 1000);
+  }
+
   // ---------- start
   get("/me").then(function (d) {
     if (!d || !d.employee) { location.replace(LOGIN); return; }
     ME = d.employee;
     return get("/hr/me").then(function (h) { ME.perms = h.perms || []; ME.role_name = h.role_name; }, function () { ME.perms = []; }).then(function () {
       buildNav();
+      startIdle();
       loadBell();
       setInterval(loadBell, 60000);
       window.addEventListener("hashchange", route);

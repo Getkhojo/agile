@@ -132,6 +132,7 @@ class ApplyIn(BaseModel):
     consent: bool = False
     website: str = Field(default="", max_length=200)  # honeypot
     captcha: str = Field(default="", max_length=2048)
+    test_result: str = Field(default="", max_length=4000)
 
 
 class AppPatch(BaseModel):
@@ -279,40 +280,42 @@ def register(app, db, get_session, audit, data_dir):
             return {"open": False, "job": {"code": r["code"], "title": r["title"]}}
         return {"open": True, "job": job_public(r), "form": form_spec(r), "qualifications": QUALIFICATIONS}
 
-    def check_answers(spec, body):
+    def check_answers(spec, body, spec_job):
         errs = []
 
-        def bad(msg):
-            errs.append(msg)
+        def bad(msg, step=0, field=""):
+            errs.append({"msg": msg, "step": step, "field": field})
 
         name = body.name.strip()
         if len(name) < 2:
-            bad("Enter your full name.")
+            bad("Enter your full name.", 0, "name")
         if not EMAIL_RE.match(body.email.strip()):
-            bad("Enter a valid email address.")
+            bad("Enter a valid email address.", 0, "email")
         digits = re.sub(r"\D", "", body.phone)
         if digits.startswith("91") and len(digits) == 12:
             digits = digits[2:]
         if not re.fullmatch(r"[6-9]\d{9}", digits):
-            bad("Enter a valid 10-digit mobile number.")
+            bad("Enter a valid 10-digit mobile number.", 0, "phone")
         if len(body.city.strip()) < 2:
-            bad("Enter your current city.")
+            bad("Enter your current city.", 0, "city")
         if body.qualification not in QUALIFICATIONS:
-            bad("Choose your highest qualification.")
+            bad("Choose your highest qualification.", 1, "qualification")
         if not body.grade.strip():
-            bad("Enter your grade or percentage.")
+            bad("Enter your grade or percentage.", 1, "grade")
         if body.passing_year is not None and not (1970 <= body.passing_year <= _now().year + 1):
-            bad("Passing year looks wrong.")
-        for label, v, hi in (("Total experience", body.total_exp, 45), ("Relevant experience", body.relevant_exp, 45),
-                             ("Current salary", body.current_ctc, 500), ("Expected salary", body.expected_ctc, 500)):
+            bad("Passing year looks wrong.", 1, "passing_year")
+        for label, v, hi, key in (("Total experience", body.total_exp, 45, "total_exp"),
+                                  ("Relevant experience", body.relevant_exp, 45, "relevant_exp"),
+                                  ("Current salary", body.current_ctc, 500, "current_ctc"),
+                                  ("Expected salary", body.expected_ctc, 500, "expected_ctc")):
             if v is None or v < 0 or v > hi:
-                bad(label + " is missing or looks wrong.")
+                bad(label + " is missing or looks wrong.", 1, key)
         if body.notice_days is None or not (0 <= body.notice_days <= 180):
-            bad("Enter your notice period in days (0 if you can join now).")
+            bad("Enter your notice period in days (0 if you can join now).", 1, "notice_days")
         if body.linkedin and not URL_RE.match(body.linkedin.strip()):
-            bad("LinkedIn link must start with https://")
+            bad("LinkedIn link must start with https://", 0, "linkedin")
         if not body.consent:
-            bad("Please accept the declaration at the end of the form.")
+            bad("Please accept the declaration at the end of the form.", 5, "consent")
 
         clean = {}
         for q in spec["common"] + spec["questions"]:
@@ -321,63 +324,138 @@ def register(app, db, get_session, audit, data_dir):
             if t == "yesno":
                 v = (a or {}).get("v") if isinstance(a, dict) else None
                 if v not in ("yes", "no"):
-                    bad("Answer: " + q["q"])
+                    bad("Answer: " + q["q"], 2, "q:" + q["id"])
                     continue
                 d = str((a or {}).get("detail") or "")[:300].strip()
                 clean[q["id"]] = {"v": v, "detail": d if v == "yes" else ""}
             elif t == "select":
                 if a not in q["options"]:
-                    bad("Choose an answer: " + q["q"])
+                    bad("Choose an answer: " + q["q"], 2, "q:" + q["id"])
                     continue
                 clean[q["id"]] = a
             elif t == "multi":
                 vals = [x for x in (a or []) if x in q["options"]] if isinstance(a, list) else []
                 if not vals:
-                    bad("Pick at least one: " + q["q"])
+                    bad("Pick at least one: " + q["q"], 2, "q:" + q["id"])
                     continue
                 clean[q["id"]] = vals
             elif t == "number":
                 try:
                     n = float(a)
                 except (TypeError, ValueError):
-                    bad("Enter a number: " + q["q"])
+                    bad("Enter a number: " + q["q"], 2, "q:" + q["id"])
                     continue
                 if n < q.get("min", 0) or n > q.get("max", 1e9):
-                    bad("Number out of range: " + q["q"])
+                    bad("Number out of range: " + q["q"], 2, "q:" + q["id"])
                     continue
                 clean[q["id"]] = n
             elif t == "url":
                 v = str(a or "").strip()
                 if v and not URL_RE.match(v):
-                    bad("Link must start with https://  (" + q["q"] + ")")
+                    bad("Link must start with https://  (" + q["q"] + ")", 2, "q:" + q["id"])
                     continue
                 clean[q["id"]] = v
             else:
                 v = str(a or "").strip()
                 if len(v) < 2:
-                    bad("Answer: " + q["q"])
+                    bad("Answer: " + q["q"], 2, "q:" + q["id"])
                     continue
                 clean[q["id"]] = v[:1500 if t == "long" else 300]
 
         grammar = {}
-        for g in spec["grammar"]:
-            v = body.grammar.get(g["id"])
-            if not isinstance(v, int) or not (0 <= v < len(g["options"])):
-                bad("Finish the English test (every question).")
-                break
-            grammar[g["id"]] = v
+        res = SAFE.read_result(body.test_result, spec_job)
+        if not res:
+            bad("Please take the English test again (it was not finished in time or the page was reopened).", 3, "")
+        else:
+            for g in spec["grammar"]:
+                v = res[0].get(g["id"])
+                if not isinstance(v, int) or not (0 <= v < len(g["options"])):
+                    bad("Finish the English test (every question).", 3, "")
+                    break
+                grammar[g["id"]] = v
+            body.grammar_seconds = res[1]
 
         rapid = {}
         for r in spec["rapid"]:
             v = str(body.rapid.get(r["id"]) or "").strip()
             if len(v) < 2:
-                bad("Answer every rapid-round question.")
+                bad("Answer every rapid-round question.", 4, "")
                 break
             rapid[r["id"]] = v[:400]
 
         if len(body.assignment.strip()) < 80:
-            bad("Write the assignment (at least a few lines).")
+            bad("Write the assignment (at least a few lines).", 4, "assignment")
         return errs, clean, grammar, rapid, digits
+
+    # ---------------- timed English test: the clock runs on the server, the result is signed
+    class TestIn(BaseModel):
+        job: str = Field(max_length=12)
+        token: str = Field(default="", max_length=200)
+        grammar: dict = Field(default_factory=dict)
+
+    def open_job(code):
+        with closing(db()) as conn:
+            job = conn.execute("SELECT * FROM jobs WHERE code=?", (code.upper()[:12],)).fetchone()
+        if not job or not is_open(job):
+            raise HTTPException(status_code=410, detail="This position is closed.")
+        return job
+
+    @app.post("/api/careers/test/start")
+    def test_start(b: TestIn, request: Request):
+        ip = (request.headers.get("x-real-ip") or (request.client.host if request.client else ""))[:64]
+        if not _rate("test:" + ip, 30, 3600):
+            raise HTTPException(status_code=429, detail="Too many tries. Try again in an hour.")
+        job = open_job(b.job)
+        if b.token:                       # page reopened: keep the same clock if it is still running
+            ts = SAFE.test_started(b.token, job["code"])
+            if ts and time.time() - ts < SAFE.TEST_SECONDS:
+                return {"token": b.token, "started": ts, "now": int(time.time()), "limit": SAFE.TEST_SECONDS}
+        return SAFE.test_start(job["code"])
+
+    @app.post("/api/careers/test/submit")
+    def test_submit(b: TestIn):
+        job = open_job(b.job)
+        ts = SAFE.test_started(b.token, job["code"])
+        if not ts:
+            raise HTTPException(status_code=410, detail="The test has to be started again.")
+        secs = int(time.time() - ts)
+        if secs > SAFE.TEST_SECONDS + SAFE.TEST_GRACE:
+            raise HTTPException(status_code=410, detail="Time is over (5 minutes). The English test starts again.")
+        spec = form_spec(job)
+        g = {}
+        for q in spec["grammar"]:
+            v = b.grammar.get(q["id"])
+            if not isinstance(v, int) or not (0 <= v < len(q["options"])):
+                raise HTTPException(status_code=422, detail="Answer every question of the English test.")
+            g[q["id"]] = v
+        return {"result": SAFE.test_result(job["code"], g, min(secs, SAFE.TEST_SECONDS)), "seconds": min(secs, SAFE.TEST_SECONDS)}
+
+    # ---------------- check a CV as soon as it is chosen (nothing is stored)
+    @app.post("/api/careers/check-cv")
+    async def check_cv_now(request: Request):
+        ip = (request.headers.get("x-real-ip") or (request.client.host if request.client else ""))[:64]
+        if not _rate("cvchk:" + ip, 40, 3600):
+            raise HTTPException(status_code=429, detail="Too many files checked. Try again in an hour.")
+        if int(request.headers.get("content-length") or 0) > CV_MAX:
+            raise HTTPException(status_code=413, detail="Your CV is larger than 5 MB. Please make it smaller (save as PDF) and choose it again.")
+        import tempfile
+        size, head = 0, b""
+        with tempfile.NamedTemporaryFile(prefix="cvchk-", delete=True) as tmp:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > CV_MAX:
+                    raise HTTPException(status_code=413, detail="Your CV is larger than 5 MB. Please make it smaller (save as PDF) and choose it again.")
+                if len(head) < 16:
+                    head += chunk[:16 - len(head)]
+                tmp.write(chunk)
+            tmp.flush()
+            kind = _sniff("cv", head)
+            if not size or not kind:
+                raise HTTPException(status_code=415, detail="This file is not a PDF or Word .docx. Old .doc files: open in Word and save as PDF.")
+            problem = await run_in_threadpool(SAFE.check_cv, tmp.name, kind[0])
+        if problem:
+            raise HTTPException(status_code=415, detail=problem)
+        return {"ok": True, "size": size}
 
     @app.get("/api/careers/challenge")
     def careers_challenge(request: Request):
@@ -405,9 +483,11 @@ def register(app, db, get_session, audit, data_dir):
         if not job or not is_open(job):
             raise HTTPException(status_code=410, detail="This position is closed.")
         spec = form_spec(job)
-        errs, answers, grammar, rapid, phone = check_answers(spec, body)
+        errs, answers, grammar, rapid, phone = check_answers(spec, body, job["code"])
         if errs:
-            raise HTTPException(status_code=422, detail=errs[0], headers={"X-Errors": str(len(errs))})
+            raise HTTPException(status_code=422, detail=errs[0]["msg"],
+                                headers={"X-Errors": str(len(errs)), "X-Form-Step": str(errs[0]["step"]),
+                                         "X-Form-Field": errs[0]["field"]})
         email = body.email.strip().lower()
         since = _iso(_now() - timedelta(days=60))
         with closing(db()) as conn:

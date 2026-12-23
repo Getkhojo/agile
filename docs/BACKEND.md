@@ -152,15 +152,21 @@ Code: `backend/portal.py` (APIs) and `src/assets/js/admin.js` + `src/assets/css/
 | Users & rights | `users.manage` | Team, Roles & rights, Clients (details below) |
 | Activity log | `activity.view` | who changed what, including deletes and role changes |
 
-### Roles and rights (`backend/access.py`)
-- **Admin** has every right, always. Only an admin can create, edit or delete roles, make someone admin, or delete a login.
-- The admin makes roles (e.g. HR Executive, Sr HR Manager, Sales Executive) and ticks the rights of each role. Each team member gets
-  one role; the admin can also tick **extra rights** for one person.
-- Someone with `users.manage` (e.g. Sr HR Manager) can create logins, reset passwords and disable accounts, but can only give roles
-  and rights they have themselves, and cannot touch admins or people with more rights than they have. Nobody can change their own rights.
-- First run creates four roles: Staff and Accounts (the same access as the old fixed roles), HR Executive and Sr HR Manager.
-  People created before roles existed keep their old access ("Old access" in the list) until the admin picks a role.
-- A role that people still have cannot be deleted. A client with invoices cannot be deleted (disable it instead).
+### Rights per person (`backend/access.py`)
+- No fixed designation roles. When a login is made (Users & rights > Team > Add a team member) the rights of that person are
+  ticked one by one, grouped as Leads, AI conversations, Accounts, Documents, Hiring, Approvals, Administration ("Copy rights from"
+  fills the ticks from another person). Designation is only a label. One person can have HR and accounts rights together.
+- **Admin** has every right, always. Only an admin can make someone admin or delete a login.
+- Documents: quotations and proposals (`docs.quotes`) and letterhead letters (`docs.letters`) are two rights; nobody but the
+  admin has them until ticked.
+- **Reports to**: each person can have a reporting manager. Requests that need approval (leave and similar, coming with HRMS) go to
+  that manager; people with `approvals.all` (management) can approve anyone's. `access.can_approve()` decides.
+- Someone with `users.manage` can create and edit logins, but only with rights they have themselves; they cannot touch admins or
+  people with rights they lack, and nobody can change their own rights.
+- Upgrade: people's old access is copied into their own ticks once; quotation/letter access is removed (admin gives it again).
+- Every employee will see their own attendance, leave, payslips, Form 16, tasks and tickets without any right (HRMS).
+- Staff sign-in: browser-session cookie, signed out after 30 minutes without activity (`ATE_IDLE_MINUTES`, warning 1 minute
+  before) and after 12 hours at most (`ATE_EMP_SESSION_HOURS`). The bell's background check does not count as activity.
 - Rights are checked on the server for every request; the menu only hides what someone cannot open.
 
 Clients sign in at `/portal/client/` and see their amount due and invoices.

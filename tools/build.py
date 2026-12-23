@@ -1085,7 +1085,7 @@ def auth_page(kind):
     <div class="field"><label for="u">{'Employee ID or work email' if staff else 'Email or client ID'}</label>
       <input id="u" name="username" autocomplete="username" required></div>
     <div class="field"><label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required></div>
-    <div class="row"><label><input type="checkbox" name="remember" id="rem"> Keep me signed in</label>
+    <div class="row">{'<span class="muted">For safety you are signed out after 30 minutes without activity.</span>' if staff else '<label><input type="checkbox" name="remember" id="rem"> Keep me signed in</label>'}
       <span class="muted">{'Forgot password? Ask your admin.' if staff else 'Forgot password? Contact support.'}</span></div>
     <button class="btn {'btn-p' if staff else 'btn-d'}" type="submit">Sign in {ICONS['arrow']}</button>
     <p class="status" role="status" hidden></p>

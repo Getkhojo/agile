@@ -172,7 +172,7 @@ def clean_video(path):
 TS_SITE = os.environ.get("TURNSTILE_SITE_KEY", "").strip()
 TS_SECRET = os.environ.get("TURNSTILE_SECRET", "").strip()
 POW_BITS = int(os.environ.get("HIRING_POW_BITS", "17"))
-MIN_FORM_SECONDS = int(os.environ.get("HIRING_MIN_FORM_SECONDS", "45"))
+MIN_FORM_SECONDS = int(os.environ.get("HIRING_MIN_FORM_SECONDS", "8"))
 CHALLENGE_TTL = 6 * 3600
 _KEY = (os.environ.get("ATE_SECRET") or os.environ.get("ATE_ADMIN_TOKEN") or "").encode() or secrets.token_bytes(32)
 _used = {}
@@ -228,7 +228,7 @@ def verify(token, ip=""):
     if not hmac.compare_digest(sig, _sign(body)) or bits < POW_BITS or now - ts > CHALLENGE_TTL:
         return "The robot check expired. Please tick it again."
     if now - ts < MIN_FORM_SECONDS:
-        return "That was very fast. Please check your answers and submit again."
+        return "Please wait a few seconds, then tick the robot check again and submit."
     if len(nonce) > 20 or _leading_zero_bits(hashlib.sha256((salt + nonce).encode()).digest()) < bits:
         return "The robot check failed. Please tick it again."
     for k in [k for k, t in _used.items() if now - t > CHALLENGE_TTL]:
@@ -237,3 +237,48 @@ def verify(token, ip=""):
         return "The robot check was already used. Please tick it again."
     _used[cid] = now
     return None
+
+
+# ------------------------------------------------------------------ timed English test
+TEST_SECONDS = int(os.environ.get("HIRING_TEST_SECONDS", "300"))
+TEST_GRACE = 20            # network delay
+
+
+def test_start(job):
+    ts = int(time.time())
+    body = "%s.%d.%s" % (job, ts, secrets.token_hex(6))
+    return {"token": body + "." + _sign("test:" + body), "started": ts, "now": ts, "limit": TEST_SECONDS}
+
+
+def test_started(token, job):
+    """Start time of a valid test token for this job, else None."""
+    try:
+        j, ts, nonce, sig = (token or "").split(".")
+        ts = int(ts)
+    except ValueError:
+        return None
+    if j != job or not hmac.compare_digest(sig, _sign("test:%s.%d.%s" % (j, ts, nonce))):
+        return None
+    return ts
+
+
+def test_result(job, grammar, seconds):
+    import base64
+    body = base64.urlsafe_b64encode(json.dumps({"j": job, "g": grammar, "s": seconds, "t": int(time.time())},
+                                               separators=(",", ":")).encode()).decode().rstrip("=")
+    return body + "." + _sign("res:" + body)
+
+
+def read_result(token, job):
+    """(grammar, seconds) from a signed test result for this job (valid 3 days), else None."""
+    import base64
+    try:
+        body, sig = (token or "").rsplit(".", 1)
+        if not hmac.compare_digest(sig, _sign("res:" + body)):
+            return None
+        d = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    except Exception:
+        return None
+    if d.get("j") != job or time.time() - d.get("t", 0) > 3 * 86400:
+        return None
+    return d.get("g") or {}, d.get("s")

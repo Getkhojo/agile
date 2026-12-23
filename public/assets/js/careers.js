@@ -51,7 +51,7 @@
   var code = (new URLSearchParams(location.search).get("job") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   var JOB = null, FORM = null, QUALS = [];
   var DRAFT_KEY = "ate-apply-" + code;
-  var state = { step: 0, answers: {}, grammar: {}, rapid: {}, grammarStart: null, grammarSeconds: null, video: null, cv: null };
+  var state = { step: 0, answers: {}, grammar: {}, rapid: {}, grammarSeconds: null, testToken: "", testResult: "", maxStep: 0, video: null, cv: null };
   var STEPS = ["About you", "Education & experience", "Screening", "English test", "Rapid round", "Video & CV"];
 
   if (!code) { showClosed("Choose a position on the careers page."); return; }
@@ -92,14 +92,15 @@
       var f = {}; $$("[data-k]", body).forEach(function (el) { f[el.getAttribute("data-k")] = el.type === "checkbox" ? el.checked : el.value; });
       state.fields = Object.assign(state.fields || {}, f);
       localStorage.setItem(DRAFT_KEY, JSON.stringify({ step: state.step, fields: state.fields, answers: state.answers, grammar: state.grammar, rapid: state.rapid,
-        grammarStart: state.grammarStart, grammarSeconds: state.grammarSeconds, at: Date.now() }));
+        grammarSeconds: state.grammarSeconds, testToken: state.testToken, testResult: state.testResult,
+        maxStep: state.maxStep, at: Date.now() }));
     } catch (e) { /* storage blocked: the form still works */ }
   }
   function restore() {
     try {
       var d = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
       if (!d || Date.now() - d.at > 3 * 86400000) return;
-      ["fields", "answers", "grammar", "rapid", "grammarStart", "grammarSeconds"].forEach(function (k) { if (d[k] != null) state[k] = d[k]; });
+      ["fields", "answers", "grammar", "rapid", "grammarSeconds", "testToken", "testResult", "maxStep"].forEach(function (k) { if (d[k] != null) state[k] = d[k]; });
       state.step = Math.min(d.step || 0, 4);
     } catch (e) { /* ignore */ }
   }
@@ -108,8 +109,12 @@
   // ---------- shell
   function render() {
     var s = state.step;
+    state.maxStep = Math.max(state.maxStep || 0, s);
     var bar = '<ol class="car-progress" aria-label="Steps">' + STEPS.map(function (t, i) {
-      return '<li class="' + (i < s ? "done" : i === s ? "on" : "") + '"' + (i === s ? ' aria-current="step"' : "") + "><b>" + (i < s ? ICON.check : i + 1) + "</b><span>" + esc(t) + "</span></li>";
+      var reach = i <= state.maxStep && i !== s;
+      var inner = "<b>" + (i < s || (reach && i < state.maxStep) ? ICON.check : i + 1) + "</b><span>" + esc(t) + "</span>";
+      return '<li class="' + (i < s ? "done" : i === s ? "on" : reach ? "done" : "") + (reach ? " car-go" : "") + '"' + (i === s ? ' aria-current="step"' : "") +
+        (reach ? ' data-goto="' + i + '" role="button" tabindex="0" title="Go to: ' + esc(t) + '"' : "") + ">" + inner + "</li>";
     }).join("") + "</ol>";
     var html = bar + (s === 0 ? jobInfo() : "") + '<form class="car-form" novalidate><div class="car-step">' + [stepAbout, stepEdu, stepScreen, stepTest, stepRapid, stepFiles][s]() + "</div>" +
       '<p class="status err car-err" role="alert" hidden></p><div class="car-nav">' +
@@ -119,20 +124,55 @@
     body.innerHTML = html;
     var form = $("form", body);
     form.addEventListener("submit", function (e) { e.preventDefault(); next(); });
-    form.addEventListener("input", save);
+    form.addEventListener("input", function (e) { if (e.target.classList) e.target.classList.remove("bad"); save(); });
     form.addEventListener("change", function (e) {
       save();
       var p = $(".car-err", body); if (p && !p.hidden) err("");
       var q = e.target.closest && e.target.closest(".car-q"); if (q) q.classList.remove("miss");
     });
     var back = $("[data-back]", body);
-    if (back) back.addEventListener("click", function () { save(); state.sub = null; state.step--; render(); top(); });
+    if (back) back.addEventListener("click", function () { goStep(state.step - 1); });
+    $$("[data-goto]", body).forEach(function (b) {
+      b.addEventListener("click", function () { goStep(Number(b.getAttribute("data-goto"))); });
+      b.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goStep(Number(b.getAttribute("data-goto"))); } });
+    });
     if (s === 3) startTest();
     if (s === 5) bindFiles();
     bindChoices();
   }
+  // move to another step without losing anything typed (all answers stay in the draft)
+  function goStep(n, field) {
+    collect(); save();
+    if (state.sub && n < state.step) state.sub = null;   // answers may change: they are saved again on submit
+    state.step = n; render(); top();
+    if (field) focusField(field);
+  }
+  function collect() {
+    $$("[data-r]", body).forEach(function (el) { state.rapid[el.getAttribute("data-r")] = el.value; });
+    $$(".car-q[data-q]", body).forEach(function (fs) { var q = findQ(fs.getAttribute("data-q")); if (q) readQ(fs, q); });
+  }
+  function focusField(field) {
+    setTimeout(function () {
+      var el = field.indexOf("q:") === 0 ? $('[data-q="' + field.slice(2) + '"]', body) : $('[data-k="' + field + '"]', body);
+      if (!el) return;
+      if (el.classList.contains("car-q")) el.classList.add("miss"); else el.classList.add("bad");
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      var f = el.matches("input,select,textarea") ? el : $("input,textarea", el); if (f) f.focus({ preventScroll: true });
+    }, 350);
+  }
   function top() { box.scrollIntoView({ behavior: "smooth", block: "start" }); }
   function err(text) { var p = $(".car-err", body); p.hidden = !text; p.textContent = text || ""; if (text) p.scrollIntoView({ behavior: "smooth", block: "center" }); }
+  // a clear pop-up for problems the candidate must see (file refused, time over, ...)
+  function popup(title, text, btn) {
+    var old = document.getElementById("carPop"); if (old) old.remove();
+    var m = document.createElement("div"); m.id = "carPop"; m.className = "car-pop";
+    m.innerHTML = '<div class="car-pop-in" role="alertdialog" aria-modal="true" aria-labelledby="carPopT"><b id="carPopT">' + esc(title) + "</b><p>" + esc(text) +
+      '</p><button type="button" class="btn btn-p">' + esc(btn || "OK") + "</button></div>";
+    document.body.appendChild(m);
+    var b = m.querySelector("button"); b.focus();
+    m.addEventListener("click", function (e) { if (e.target === m || e.target === b) m.remove(); });
+    document.addEventListener("keydown", function k(e) { if (e.key === "Escape") { m.remove(); document.removeEventListener("keydown", k); } });
+  }
 
   function jobInfo() {
     function ul(a) { return "<ul>" + a.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul>"; }
@@ -229,10 +269,15 @@
     }
   }
 
-  // ---------- English test
+  // ---------- English test: 5 minutes on the server's clock; over time = the test starts again
   function stepTest() {
-    return '<h2 class="h3">English test</h2><p class="muted">' + FORM.grammar.length + " short questions. Answer on your own, without searching. Time is recorded.</p>" +
-      '<div class="car-timer" aria-live="off"><span>' + ICON.clock + '</span><b id="carTime">0:00</b></div><div class="car-qs">' +
+    if (state.testResult) {
+      return '<h2 class="h3">English test</h2><div class="car-testdone">' + ICON.check + "<div><b>Test completed</b><span>Finished in " + clock(state.grammarSeconds || 0) +
+        ". Answers cannot be changed after the test.</span></div></div>";
+    }
+    return '<h2 class="h3">English test</h2><p class="muted">' + FORM.grammar.length + " short questions. You have <b>5 minutes</b>. Answer on your own, without searching. " +
+      "If time runs out, the answers are cleared and the test starts again.</p>" +
+      '<div class="car-timer" aria-live="off"><span>' + ICON.clock + '</span><b id="carTime">5:00</b><small>left</small></div><div class="car-qs">' +
       FORM.grammar.map(function (g, i) {
         return '<fieldset class="car-q car-mcq" data-g="' + g.id + '"><legend><span>' + (i + 1) + ".</span> " + esc(g.q) + '</legend><div class="car-opts">' +
           g.options.map(function (o, j) {
@@ -240,19 +285,51 @@
           }).join("") + "</div></fieldset>";
       }).join("") + "</div>";
   }
-  var timer = null;
+  function clock(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ":" + ("0" + (sec % 60)).slice(-2); }
+  var timer = null, testEnd = 0;
   function startTest() {
-    if (!state.grammarStart) state.grammarStart = Date.now();
     clearInterval(timer);
-    var t = $("#carTime");
-    function tick() {
-      if (!document.body.contains(t)) { clearInterval(timer); return; }
-      var s = Math.round((Date.now() - state.grammarStart) / 1000);
-      t.textContent = Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2);
-    }
-    tick(); timer = setInterval(tick, 1000);
+    if (state.testResult) return;
     $$(".car-mcq", body).forEach(function (fs) {
       fs.addEventListener("change", function () { var c = $("input:checked", fs); state.grammar[fs.getAttribute("data-g")] = Number(c.value); save(); });
+    });
+    var t = $("#carTime");
+    postJSON("/careers/test/start", { job: JOB.code, token: state.testToken || "" }).then(function (d) {
+      if (d.token !== state.testToken) { state.grammar = {}; $$(".car-mcq input:checked", body).forEach(function (i) { i.checked = false; }); }
+      state.testToken = d.token; save();
+      testEnd = Date.now() + (d.started + d.limit - d.now) * 1000;
+      function tick() {
+        if (!document.body.contains(t)) { clearInterval(timer); return; }
+        var left = (testEnd - Date.now()) / 1000;
+        t.textContent = clock(left); t.parentNode.classList.toggle("low", left < 60);
+        if (left <= 0) { clearInterval(timer); timeOver(); }
+      }
+      tick(); timer = setInterval(tick, 500);
+    }).catch(function (e) { err(e.message); });
+  }
+  function timeOver() {
+    state.testToken = ""; state.grammar = {}; save();
+    popup("Time is over", "The English test has a 5-minute limit. Your test answers were cleared and the test starts again now.", "Start again");
+    render(); top();
+  }
+  function submitTest() {
+    var btn = $("button[type=submit]", body); btn.disabled = true;
+    return postJSON("/careers/test/submit", { job: JOB.code, token: state.testToken, grammar: state.grammar }).then(function (d) {
+      clearInterval(timer);
+      state.testResult = d.result; state.grammarSeconds = d.seconds; save();
+      btn.disabled = false; return true;
+    }).catch(function (e) {
+      btn.disabled = false;
+      if (e.status === 410) { timeOver(); return false; }
+      err(e.message); return false;
+    });
+  }
+  function postJSON(path, data) {
+    return fetch(API + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) { var e = new Error(d.detail || "Something went wrong (" + r.status + ")."); e.status = r.status; throw e; }
+        return d;
+      });
     });
   }
 
@@ -286,26 +363,44 @@
   function bindFiles() {
     showVideo();
     drawRobot();
-    var cvInput = $("#carCvFile");
-    if (cvInput) cvInput.addEventListener("change", function () {
-      var f = cvInput.files[0]; if (!f) return;
-      if (!/\.(pdf|docx)$/i.test(f.name)) { err("CV must be a PDF or a Word .docx file. Old .doc files: save as PDF first."); return; }
-      if (f.size > CV_MAX) { err("CV is larger than 5 MB."); return; }
-      err(""); state.cv = f; $("#carCv").innerHTML = cvChip(f); bindCvDel();
-    });
+    bindFilesCv();
     bindCvDel();
-    $("#carVidFile").addEventListener("change", function () {
-      var f = this.files[0]; this.value = ""; if (!f) return;
-      if (f.size > VIDEO_MAX) { err("Video is larger than 95 MB. Record a shorter one, or record here in the browser."); return; }
-      var probe = document.createElement("video"); probe.preload = "metadata";
-      probe.onloadedmetadata = function () {
-        URL.revokeObjectURL(probe.src);
-        if (isFinite(probe.duration) && probe.duration > VIDEO_SECONDS + 15) { err("Video is " + Math.round(probe.duration) + " seconds. Keep it to about 1 minute."); return; }
-        err(""); setVideo(f, f.name);
-      };
-      probe.onerror = function () { err(""); setVideo(f, f.name); };
-      probe.src = URL.createObjectURL(f);
+    $("#carVidFile").addEventListener("change", onVideoFile);
+  }
+  // the CV is checked on the server as soon as it is chosen, so a bad file is reported at once
+  function bindFilesCv() {
+    var cvInput = $("#carCvFile");
+    if (!cvInput) return;
+    cvInput.addEventListener("change", function () {
+      var f = cvInput.files[0]; cvInput.value = ""; if (!f) return;
+      if (!/\.(pdf|docx)$/i.test(f.name)) { popup("This CV cannot be used", "CV must be a PDF or a Word .docx file. Old .doc files: open in Word and save as PDF."); return; }
+      if (f.size > CV_MAX) { popup("CV is too large", "Your CV is " + mb(f.size) + ". The limit is 5 MB. Save it as PDF (or with smaller pictures) and choose it again."); return; }
+      err("");
+      var box = $("#carCv"), keep = box.innerHTML;
+      box.innerHTML = '<div class="car-chip">' + ICON.up + "<span>Checking " + esc(f.name) + "...</span></div>";
+      fetch(API + "/careers/check-cv", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error(d.detail || (r.status === 413 ? "Your CV is larger than 5 MB." : "This file could not be checked (" + r.status + ")."));
+          state.cv = f; box.innerHTML = cvChip(f); bindCvDel();
+        });
+      }).catch(function (e) {
+        box.innerHTML = keep; bindFilesCv();
+        popup("This CV cannot be used", e.message);
+      });
     });
+  }
+  function onVideoFile() {
+    var f = this.files[0]; this.value = ""; if (!f) return;
+    if (f.size > VIDEO_MAX) { popup("Video is too large", "Your video is " + mb(f.size) + ". The limit is 95 MB. Record a shorter one, or record here in the browser."); return; }
+    var probe = document.createElement("video"); probe.preload = "metadata";
+    probe.onloadedmetadata = function () {
+      URL.revokeObjectURL(probe.src);
+      if (isFinite(probe.duration) && probe.duration > VIDEO_SECONDS + 15) { popup("Video is too long", "Your video is " + Math.round(probe.duration) + " seconds. Please keep it to about 1 minute."); return; }
+      if (isFinite(probe.duration) && probe.duration < 5) { popup("Video is too short", "Please record about 1 minute about yourself."); return; }
+      err(""); setVideo(f, f.name);
+    };
+    probe.onerror = function () { popup("This video cannot be played", "Please upload an MP4, MOV or WebM video, or record here in the browser."); };
+    probe.src = URL.createObjectURL(f);
   }
   // Browser-recorded WebM has no duration in its header: jump to the end once so the player learns it.
   function fixDuration(v) {
@@ -417,9 +512,8 @@
         if (empty) { var fs = $('[data-q="' + q.id + '"]', body); if (fs) fs.classList.add("miss"); return "Answer question " + (j + 1) + ": " + q.q; }
       }
     }
-    if (s === 3) {
+    if (s === 3 && !state.testResult) {
       for (var g = 0; g < FORM.grammar.length; g++) if (state.grammar[FORM.grammar[g].id] == null) return "Answer question " + (g + 1) + " of the English test.";
-      state.grammarSeconds = Math.round((Date.now() - state.grammarStart) / 1000);
     }
     if (s === 4) {
       $$("[data-r]", body).forEach(function (el) { state.rapid[el.getAttribute("data-r")] = el.value; });
@@ -435,9 +529,14 @@
     return "";
   }
   function next() {
+    collect();
     var e = check();
     if (e) { err(e); return; }
     err(""); save();
+    if (state.step === 3 && !state.testResult) {
+      submitTest().then(function (ok) { if (ok) { state.step++; render(); top(); } });
+      return;
+    }
     if (state.step < STEPS.length - 1) { state.step++; render(); top(); return; }
     submit();
   }
@@ -535,7 +634,7 @@
       linkedin: f.linkedin || "", qualification: f.qualification || "", degree: f.degree || "", institute: f.institute || "",
       passing_year: n("passing_year"), grade: f.grade || "", total_exp: n("total_exp"), relevant_exp: n("relevant_exp"),
       current_ctc: n("current_ctc"), expected_ctc: n("expected_ctc"), notice_days: n("notice_days") == null ? null : Math.round(n("notice_days")),
-      answers: state.answers, grammar: state.grammar, grammar_seconds: state.grammarSeconds, rapid: state.rapid,
+      answers: state.answers, grammar: {}, test_result: state.testResult || "", rapid: state.rapid,
       assignment: f.assignment || "", consent: !!f.consent, website: f.website || "", captcha: state.captcha || ""
     };
   }
@@ -564,7 +663,9 @@
     // a retry after a failed upload reuses the saved answers instead of saving them twice
     var saved = state.sub ? Promise.resolve(state.sub) :
       fetch(API + "/careers/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload()) })
-        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.detail || "Could not submit (" + r.status + ")."); return d; }); });
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) { var ex = new Error(d.detail || "Could not submit (" + r.status + ")."); ex.step = r.headers.get("X-Form-Step"); ex.field = r.headers.get("X-Form-Field"); throw ex; }
+          return d; }); });
     saved
       .then(function (d) {
         state.sub = d; ref = d.ref; token = d.token;
@@ -584,7 +685,17 @@
       .catch(function (e) {
         sending = false; btn.disabled = false; $("#carUp").hidden = true;
         if (!state.sub) { state.captcha = ""; loadRobot(); }   // a used or rejected robot check cannot be sent again
+        if (e.step != null && e.step !== "" && Number(e.step) !== state.step) {
+          var to = Number(e.step);
+          if (to === 3) { state.testResult = ""; state.testToken = ""; state.grammar = {}; }
+          goStep(to, e.field || "");
+          setTimeout(function () { err(e.message); }, 50);
+          popup("Please check this part", e.message + " Everything else you filled is kept.", "Fix it");
+          return;
+        }
+        if (e.field) focusField(e.field);
         err(e.message);
+        popup("Could not submit yet", e.message + " Nothing you filled is lost. Fix it and press Submit again.");
       });
   }
 })();

@@ -601,18 +601,31 @@ def quote_pdf(S, rec, data):
 def register(app, db, get_session, audit):
     init_tables(db)
 
-    def staff(request: Request):
+    KIND_RIGHT = {"quote": "docs.quotes", "proposal": "docs.quotes", "letter": "docs.letters", "blank": "docs.letters"}
+
+    def staff(request: Request, kind=None):
+        """Quotations and proposals need docs.quotes; letters and blank letterhead need docs.letters."""
         s = get_session(request.cookies.get("ate_emp"))
         if not s or s["user_type"] != "employee":
             raise HTTPException(status_code=401, detail="Please sign in.")
         with closing(db()) as conn:
-            u = conn.execute("SELECT id, username, name, role, role_id, perms, active FROM employees WHERE id=?", (s["user_id"],)).fetchone()
-            ok = u and "docs.access" in access.effective(conn, dict(u))
+            u = conn.execute("SELECT id, username, name, role, perms, active FROM employees WHERE id=?", (s["user_id"],)).fetchone()
+            rights = access.effective(conn, dict(u)) if u else []
         if not u or not u["active"]:
             raise HTTPException(status_code=401, detail="Please sign in.")
-        if not ok:
-            raise HTTPException(status_code=403, detail="You don't have the Documents right. Ask the admin.")
-        return {k: u[k] for k in ("id", "username", "name", "role", "active")}
+        kinds = [k for k, r in KIND_RIGHT.items() if r in rights]
+        if not kinds or (kind and kind not in kinds):
+            raise HTTPException(status_code=403, detail="You don't have the right for these documents. Ask the admin.")
+        out = {k: u[k] for k in ("id", "username", "name", "role", "active")}
+        out["kinds"] = kinds
+        return out
+
+    def rec_kind(rid):
+        with closing(db()) as conn:
+            r = conn.execute("SELECT kind FROM doc_records WHERE id=?", (rid,)).fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Not found.")
+        return r[0]
 
     def day(s):
         if not s:
@@ -655,8 +668,8 @@ def register(app, db, get_session, audit):
 
     @app.get("/api/docs")
     def list_docs(request: Request, kind: str = "", q: str = ""):
-        staff(request)
-        where, args = ["1=1"], []
+        u = staff(request)
+        where, args = ["kind IN (%s)" % ",".join("?" * len(u["kinds"]))], list(u["kinds"])
         if kind in KINDS:
             where.append("kind=?"); args.append(kind)
         if q.strip():
@@ -668,7 +681,7 @@ def register(app, db, get_session, audit):
 
     @app.get("/api/docs/{rid}")
     def get_doc(rid: int, request: Request):
-        staff(request)
+        staff(request, rec_kind(rid))
         with closing(db()) as conn:
             r = conn.execute("SELECT * FROM doc_records WHERE id=?", (rid,)).fetchone()
         if not r:
@@ -701,7 +714,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/quotes/preview")
     def preview_quote(body: QuoteIn, request: Request):
-        u = staff(request)
+        u = staff(request, "quote")
         d = quote_data(body)
         with closing(db()) as conn:
             S = B.settings(conn)
@@ -712,7 +725,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/quotes")
     def create_quote(body: QuoteIn, request: Request, rid: int = 0):
-        u = staff(request)
+        u = staff(request, "quote")
         d = quote_data(body)
         editing = bool(rid)
         with closing(db()) as conn:
@@ -731,7 +744,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/{rid}/status")
     def set_status(rid: int, body: StatusIn, request: Request):
-        u = staff(request)
+        u = staff(request, rec_kind(rid))
         if body.status not in ("draft", "sent", "accepted", "rejected", "converted"):
             raise HTTPException(status_code=422, detail="Unknown status.")
         with closing(db()) as conn:
@@ -745,7 +758,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/proposals/preview")
     def preview_proposal(body: dict, request: Request):
-        staff(request)
+        staff(request, "proposal")
         d = P.clean(body)
         dd = day(d.get("doc_date"))
         with closing(db()) as conn:
@@ -756,7 +769,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/proposals")
     def save_proposal(body: dict, request: Request, rid: int = 0):
-        u = staff(request)
+        u = staff(request, "proposal")
         d = P.clean(body)
         editing = bool(rid)
         with closing(db()) as conn:
@@ -774,7 +787,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/templates")
     def save_template(body: TemplateIn, request: Request):
-        u = staff(request)
+        u = staff(request, "proposal")
         if body.kind != "proposal":
             raise HTTPException(status_code=422, detail="Only proposal templates can be saved.")
         data = dict(body.data)
@@ -790,7 +803,7 @@ def register(app, db, get_session, audit):
 
     @app.delete("/api/docs/templates/{tid}")
     def delete_template(tid: int, request: Request):
-        u = staff(request)
+        u = staff(request, "proposal")
         with closing(db()) as conn:
             r = conn.execute("SELECT name, created_by FROM doc_templates WHERE id=?", (tid,)).fetchone()
             if not r:
@@ -804,7 +817,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/letters/preview")
     def preview_letter(body: LetterIn, request: Request):
-        staff(request)
+        staff(request, "letter")
         with closing(db()) as conn:
             S = B.settings(conn)
             _, number = next_number(conn, "letter", day(body.letter_date))
@@ -813,7 +826,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/letters")
     def create_letter(body: LetterIn, request: Request, rid: int = 0):
-        u = staff(request)
+        u = staff(request, "letter")
         editing = bool(rid)
         if re.search(r"\[[^\]]{2,40}\]", body.body + body.subject + body.to_text):
             raise HTTPException(status_code=422, detail="Replace the [placeholders] in the letter before saving.")
@@ -831,7 +844,7 @@ def register(app, db, get_session, audit):
 
     @app.post("/api/docs/blank")
     def create_blank(body: BlankIn, request: Request):
-        u = staff(request)
+        u = staff(request, "blank")
         fmt = "docx" if body.fmt == "docx" else "pdf"
         with closing(db()) as conn:
             rid, number = save(conn, "blank", u, body.recipient.strip(), "Blank letterhead (%s)" % fmt.upper(), body.purpose.strip(), fmt,
@@ -842,7 +855,7 @@ def register(app, db, get_session, audit):
 
     @app.delete("/api/docs/{rid}")
     def delete_doc(rid: int, request: Request):
-        u = staff(request)
+        u = staff(request, rec_kind(rid))
         with closing(db()) as conn:
             r = conn.execute("SELECT number, kind, created_by FROM doc_records WHERE id=?", (rid,)).fetchone()
             if not r:
@@ -856,7 +869,7 @@ def register(app, db, get_session, audit):
 
     @app.get("/api/docs/{rid}/file")
     def doc_file(rid: int, request: Request):
-        staff(request)
+        staff(request, rec_kind(rid))
         with closing(db()) as conn:
             r = conn.execute("SELECT * FROM doc_records WHERE id=?", (rid,)).fetchone()
             if not r:
