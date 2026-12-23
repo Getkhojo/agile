@@ -51,7 +51,7 @@ BASE = SITE["base_url"].rstrip("/")
 # Cache-busting version: short hash of the CSS/JS so browsers refetch when they change
 import hashlib as _hashlib
 _assets_blob = b""
-for _f in ["css/site.css", "js/site.js", "js/chat.js", "css/admin.css", "js/admin.js", "js/billing.js", "js/licenses.js", "js/docs.js"]:
+for _f in ["css/site.css", "js/site.js", "js/chat.js", "css/careers.css", "js/careers.js", "js/hiring.js", "css/admin.css", "js/admin.js", "js/billing.js", "js/licenses.js", "js/docs.js"]:
     try:
         _assets_blob += (SRC / "assets" / _f).read_bytes()
     except OSError:
@@ -70,6 +70,7 @@ def svg(body, sw="2"):
 
 
 ICONS = {
+    "briefcase": svg('<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M3 12.5h18"/>'),
     "ai": svg('<rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9.5 15.5h5M2 12v2M22 12v2"/>'),
     "ivr": svg('<path d="M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4z"/><path d="M17 14v6M14 17h6"/>'),
     "broadcast": svg('<path d="M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1z"/><path d="M16 8.5a5 5 0 0 1 0 7M19 5.5a9 9 0 0 1 0 13"/>'),
@@ -168,6 +169,7 @@ PAGES = {
     "home": "", "services": "services/", "about": "about/", "team": "team/", "gallery": "gallery/",
     "contact": "contact/", "privacy": "privacy/", "portal": "portal/",
     "employee": "portal/employee/", "client": "portal/client/", "admin": "portal/admin/", "hardware": "hardware/", "software": "software/", "legal": "legal/",
+    "careers": "careers/", "careers_apply": "careers/apply/",
 }
 
 
@@ -200,6 +202,7 @@ def header(c, active):
       {li('about', 'About')}
       {li('team', 'Team')}
       {li('gallery', 'Gallery')}
+      {li('careers', 'Careers')}
       {li('contact', 'Contact')}
     </ul>
     <div class="nav-cta">
@@ -212,7 +215,7 @@ def header(c, active):
     <a href="{c.link('')}">Home</a><a href="{c.link(PAGES['services'])}">All services</a>{drawer_svc}
     <h4>IT solutions</h4><a href="{c.link(PAGES['hardware'])}">Hardware &amp; rentals</a><a href="{c.link(PAGES['software'])}">Software &amp; licensing</a>
     <h4>Company</h4><a href="{c.link(PAGES['about'])}">About</a><a href="{c.link(PAGES['team'])}">Team</a>
-    <a href="{c.link(PAGES['gallery'])}">Gallery</a><a href="{c.link(PAGES['contact'])}">Contact</a>
+    <a href="{c.link(PAGES['gallery'])}">Gallery</a><a href="{c.link(PAGES['careers'])}">Careers</a><a href="{c.link(PAGES['contact'])}">Contact</a>
     <a href="{c.link(PAGES['portal'])}">Login</a>
   </div>
 </header>'''
@@ -243,6 +246,7 @@ def footer(c):
       <li><a href="{c.link(PAGES['about'])}">About us</a></li>
       <li><a href="{c.link(PAGES['team'])}">Our team</a></li>
       <li><a href="{c.link(PAGES['gallery'])}">Gallery</a></li>
+      <li><a href="{c.link(PAGES['careers'])}">Careers</a></li>
       <li><a href="{c.link(PAGES['hardware'])}">Hardware &amp; rentals</a></li>
       <li><a href="{c.link(PAGES['software'])}">Software &amp; licensing</a></li>
       <li><a href="{c.link(PAGES['services'])}#delivery">On-premise &amp; managed</a></li>
@@ -996,6 +1000,60 @@ def page_legal_hub():
                      body=body, schema=[crumb_schema(items)])
 
 
+def page_careers():
+    c = Ctx(PAGES["careers"])
+    items = [("Home", ""), ("Careers", PAGES["careers"])]
+    perks = [("ai", "Real products", "Work on AI calling, IVR, dialers and messaging that businesses use every day."),
+             ("user", "Learn fast", "Small team, direct access to the founders and the engineers who build it."),
+             ("check", "Clear growth", "Targets, reviews and increments that are written down, not promised."),
+             ("building", "Greater Noida West office", "Modern office, Mon–Sat. Some roles can be remote.")]
+    perk_html = "".join('<div class="card glass"><span class="ico">%s</span><h3 class="h3" style="font-size:17px">%s</h3><p>%s</p></div>'
+                        % (ICONS[i], e(t), e(d)) for i, t, d in perks)
+    body = f'''<link rel="stylesheet" href="{c.asset('css/careers.css')}?v={ASSET_VER}">
+<div class="stack" style="margin-top:clamp(20px,3vw,34px)">
+<section class="band glass rise car-hero" aria-labelledby="h1">
+  {crumbs(c, items)}
+  <div class="sec-head"><span class="eyebrow">Careers</span><h1 class="h1" id="h1">Build the future of business calling with us</h1>
+  <p class="lead">We are hiring people who like real work: talking to customers, closing deals, running campaigns and building teams. Pick a role, fill one form, record a one-minute video and you are done.</p></div>
+  <div class="car-steps" aria-label="How to apply">
+    <div><b>1</b><span>Choose a role</span></div><div><b>2</b><span>Answer a few questions and a short English test</span></div>
+    <div><b>3</b><span>Record a 1-minute video and upload your CV</span></div><div><b>4</b><span>HR calls you if you are shortlisted</span></div>
+  </div>
+</section>
+<section class="band glass rise" aria-labelledby="open-h">
+  <div class="sec-head"><span class="eyebrow">Open positions</span><h2 class="h2" id="open-h">Current openings</h2></div>
+  <div class="car-jobs" id="carJobs" aria-live="polite"><p class="muted">Loading openings…</p></div>
+  <noscript><p class="muted">Turn on JavaScript to see the openings, or email your CV to {e(SITE['email'])}.</p></noscript>
+</section>
+<section class="band glass rise" aria-labelledby="why-h">
+  <div class="sec-head"><span class="eyebrow">Why Agile</span><h2 class="h2" id="why-h">Why people join us</h2></div>
+  <div class="grid g4">{perk_html}</div>
+</section>
+</div>
+<script src="{c.asset('js/careers.js')}?v={ASSET_VER}" defer></script>'''
+    schema = [crumb_schema(items)]
+    return c, layout(c, title="Careers", description="Jobs at Agile Tech Expert, Greater Noida West: HR, digital marketing, IT sales and business roles. Apply online with a short form, English test and a 1-minute video.",
+                     body=body, active="careers", schema=schema)
+
+
+def page_careers_apply():
+    c = Ctx(PAGES["careers_apply"])
+    items = [("Home", ""), ("Careers", PAGES["careers"]), ("Apply", PAGES["careers_apply"])]
+    body = f'''<link rel="stylesheet" href="{c.asset('css/careers.css')}?v={ASSET_VER}">
+<div class="stack" style="margin-top:clamp(20px,3vw,34px)">
+<section class="band glass rise car-apply" id="carApply" aria-labelledby="h1" data-privacy="{c.link(PAGES['privacy'])}" data-careers="{c.link(PAGES['careers'])}">
+  {crumbs(c, items)}
+  <div class="sec-head"><span class="eyebrow">Apply</span><h1 class="h1" id="h1">Job application</h1>
+  <p class="lead" id="carLead">Loading the position…</p></div>
+  <div id="carBody" aria-live="polite"></div>
+  <noscript><p class="muted">This form needs JavaScript. You can also email your CV to {e(SITE['email'])}.</p></noscript>
+</section>
+</div>
+<script src="{c.asset('js/careers.js')}?v={ASSET_VER}" defer></script>'''
+    return c, layout(c, title="Apply for a job", description="Apply for a position at Agile Tech Expert.", body=body, active="careers",
+                     schema=[crumb_schema(items)])
+
+
 def page_portal():
     c = Ctx(PAGES["portal"])
     body = f'''<div class="portal-wrap"><div class="pick rise">
@@ -1127,6 +1185,7 @@ def page_admin():
 <script src="{c.asset('js/billing.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/licenses.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/docs.js')}?v={ASSET_VER}" defer></script>
+<script src="{c.asset('js/hiring.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/admin.js')}?v={ASSET_VER}" defer></script>'''
     return c, layout(c, title="Staff Portal", description="Agile Tech Expert staff and admin portal.", body=body, noindex=True)
 
@@ -1205,14 +1264,15 @@ def main():
     make_images()
 
     built = [page_home(), page_services(), page_about(), page_team(), page_gallery(), page_contact(), page_legal_hub(),
-             page_portal(), auth_page("employee"), auth_page("client"), page_leads(), page_admin(), page_client_home(), page_hardware(), page_software()]
+             page_portal(), auth_page("employee"), auth_page("client"), page_leads(), page_admin(), page_client_home(), page_hardware(), page_software(),
+             page_careers(), page_careers_apply()]
     built += [page_service(s) for s in SERVICES]
     built += [page_legal_doc(p) for p in LEGAL_PAGES]
     for c, html in built:
         write(c.path + "index.html", html)
     write("404.html", page_404())
 
-    public = ["", PAGES["services"], PAGES["hardware"], PAGES["software"]] + [svc_path(s) for s in SERVICES] + [PAGES[k] for k in ("about", "team", "gallery", "contact", "legal")] + [p["path"] for p in LEGAL_PAGES]
+    public = ["", PAGES["services"], PAGES["hardware"], PAGES["software"]] + [svc_path(s) for s in SERVICES] + [PAGES[k] for k in ("about", "team", "gallery", "careers", "contact", "legal")] + [p["path"] for p in LEGAL_PAGES]
     prio = {"": "1.0", PAGES["services"]: "0.9", PAGES["contact"]: "0.8"}
     urls = "".join("<url><loc>%s/%s</loc><lastmod>%s</lastmod><changefreq>%s</changefreq><priority>%s</priority></url>\n" % (
         BASE, p, TODAY, "weekly" if p in ("", PAGES["services"]) else "monthly",

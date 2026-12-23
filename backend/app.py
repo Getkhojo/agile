@@ -610,6 +610,8 @@ import licenses  # noqa: E402
 licenses.register(app, db, get_session, portal.audit)
 import docs  # noqa: E402
 docs.register(app, db, get_session, portal.audit)
+import hiring  # noqa: E402
+hiring.register(app, db, get_session, portal.audit, Path(DB_PATH).parent)
 voice.register(app, SYSTEM_PROMPT, client_ip, db, on_end=portal.save_voice_conversation,
                on_lead=lambda name, phone, service, notes, ip: save_lead_record(
                    name, phone, service, "Shared on the website voice call. " + (notes or ""),

@@ -19,10 +19,13 @@
     { id: "billing", label: "Billing & inventory", roles: ["admin", "accounts"] },
     { id: "licenses", label: "Product licenses", roles: ["admin", "accounts"] },
     { id: "docs", label: "Quotations & letters", roles: ["admin", "accounts", "staff"] },
+    { id: "hiring", label: "Hiring", perm: "hiring.view" },
+    { id: "jobs", label: "Job posts", perm: "jobs.manage" },
+    { id: "rights", label: "Rights", roles: ["admin"] },
     { id: "activity", label: "Activity log", roles: ["admin"] }
   ];
   function myRole() { return ["admin", "accounts"].indexOf(ME.role) >= 0 ? ME.role : "staff"; }
-  function allowed(t) { return t.roles.indexOf(myRole()) >= 0; }
+  function allowed(t) { return t.perm ? (ME.perms || []).indexOf(t.perm) >= 0 : t.roles.indexOf(myRole()) >= 0; }
   var ROLE_LABEL = { admin: "Admin", accounts: "Accounts", staff: "Staff" };
 
   // ---------- helpers
@@ -67,22 +70,47 @@
       if (!allowed(t)) return;
       h += '<button type="button" data-tab="' + t.id + '">' + esc(t.label) + (t.id === "conversations" ? '<span class="badge" id="offBadge" hidden></span>' : "") + "</button>";
     });
-    h += '<span class="sp"></span><button type="button" id="admOut">Log out</button>';
+    h += '<span class="sp"></span><button type="button" id="admBell" aria-haspopup="true" aria-expanded="false">Notifications<span class="badge" id="bellBadge" hidden></span></button>' +
+      '<div class="bellbox" id="bellBox" hidden></div><button type="button" id="admOut">Log out</button>';
     nav.innerHTML = h;
     nav.addEventListener("click", function (e) {
       var b = e.target.closest("button"); if (!b) return;
       if (b.id === "admOut") { call("POST", "/auth/logout").then(go, go); return; }
+      if (b.id === "admBell") { toggleBell(); return; }
       location.hash = b.getAttribute("data-tab");
     });
     function go() { location.replace(LOGIN); }
   }
+  // ---------- notifications (new job posts for everyone; new applications for those with the hiring right)
+  var bellItems = [];
+  function loadBell() {
+    get("/hr/notifications").then(function (d) {
+      bellItems = d.items;
+      var b = document.getElementById("bellBadge");
+      if (b) { b.hidden = !d.unread; b.textContent = d.unread; }
+    }).catch(function () { /* the portal works without it */ });
+  }
+  function toggleBell() {
+    var box = document.getElementById("bellBox"), btn = document.getElementById("admBell");
+    if (!box.hidden) { box.hidden = true; btn.setAttribute("aria-expanded", "false"); return; }
+    box.innerHTML = '<div class="bell-head"><b>Notifications</b><button type="button" class="abtn g sm" data-bellclose>Close</button></div>' +
+      (bellItems.length ? bellItems.map(function (n) {
+        var href = n.link || "";
+        return '<a class="bell-item' + (n.seen ? "" : " unread") + '" href="' + esc(href.charAt(0) === "#" ? href : href ? ROOT + href.replace(/^\//, "") : "#") + '"' +
+          (href && href.charAt(0) !== "#" ? ' target="_blank" rel="noopener"' : "") + "><b>" + esc(n.title) + "</b>" + (n.body ? "<span>" + esc(n.body) + "</span>" : "") + "<small>" + when(n.at) + "</small></a>";
+      }).join("") : '<p class="empty">Nothing yet.</p>');
+    box.hidden = false; btn.setAttribute("aria-expanded", "true");
+    box.onclick = function (e) { if (e.target.hasAttribute("data-bellclose") || e.target.closest("a")) { box.hidden = true; btn.setAttribute("aria-expanded", "false"); } };
+    call("POST", "/hr/notifications/read").then(function () { var b = document.getElementById("bellBadge"); if (b) b.hidden = true; });
+  }
+
   function route() {
-    var id = (location.hash || "#overview").slice(1);
+    var full = (location.hash || "#overview").slice(1), parts = full.split("/"), id = parts[0], sub = parts[1] || "";
     var ok = TABS.filter(allowed);
     var t = ok.filter(function (x) { return x.id === id; })[0] || ok[0];
     nav.querySelectorAll("button[data-tab]").forEach(function (b) { b.setAttribute("aria-current", b.getAttribute("data-tab") === t.id ? "page" : "false"); });
     main.onclick = main.onchange = main.onkeydown = null;
-    VIEWS[t.id]();
+    VIEWS[t.id](t.id === id ? sub : "");
     main.focus({ preventScroll: true });
   }
 
@@ -352,6 +380,17 @@
                           loading: loading, fail: fail, api: API, me: ME });
   };
 
+  function hiringView(view) {
+    return function (sub) {
+      if (!window.ATE_HIRING) { main.innerHTML = '<p class="empty">Hiring module did not load. Refresh the page.</p>'; return; }
+      window.ATE_HIRING({ main: main, call: call, get: get, esc: esc, inr: inr, num: num, day: day, when: when, say: say, head: head, kpi: kpi,
+                          loading: loading, fail: fail, api: API, me: ME }, view, sub);
+    };
+  }
+  VIEWS.hiring = hiringView("hiring");
+  VIEWS.jobs = hiringView("jobs");
+  VIEWS.rights = hiringView("rights");
+
   VIEWS.activity = function () {
     loading();
     get("/admin/audit?limit=200").then(function (d) {
@@ -366,8 +405,12 @@
   get("/me").then(function (d) {
     if (!d || !d.employee) { location.replace(LOGIN); return; }
     ME = d.employee;
-    buildNav();
-    window.addEventListener("hashchange", route);
-    route();
+    return get("/hr/me").then(function (h) { ME.perms = h.perms || []; }, function () { ME.perms = []; }).then(function () {
+      buildNav();
+      loadBell();
+      setInterval(loadBell, 60000);
+      window.addEventListener("hashchange", route);
+      route();
+    });
   }).catch(function () { location.replace(LOGIN); });
 })();

@@ -18,6 +18,8 @@ if [ -x "$SITE_DIR/backend/venv/bin/pip" ]; then
     systemctl restart agile-api || true
 fi
 
+# nginx: upload size for careers/HR files, camera for the careers video (idempotent, reverts itself on error)
+python3 "$SITE_DIR/deploy/nginx_update.py" || true
 nginx -t
 systemctl reload nginx
 echo "Deployed commit: $(git rev-parse --short HEAD)"

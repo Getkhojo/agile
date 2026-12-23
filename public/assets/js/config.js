@@ -24,7 +24,9 @@ window.ATE = {
   "admin": "portal/admin/",
   "hardware": "hardware/",
   "software": "software/",
-  "legal": "legal/"
+  "legal": "legal/",
+  "careers": "careers/",
+  "careers_apply": "careers/apply/"
  },
  "services": [
   {
