@@ -1800,11 +1800,13 @@ def register(app, db, get_session, audit, data_dir):
         with closing(db()) as conn:
             emp_row(conn, emp_id)
             (root / "photos" / ("%d.jpg" % emp_id)).write_bytes(jpg)
+            (root / "photos" / ("%d_cut.png" % emp_id)).unlink(missing_ok=True)
             conn.execute("INSERT OR IGNORE INTO hr_profiles (employee_id) VALUES (?)", (emp_id,))
             conn.execute("UPDATE hr_profiles SET photo=?, updated_by=?, updated_at=? WHERE employee_id=?",
                          (_iso(), e["username"], _iso(), emp_id))
             conn.commit()
         audit(e["username"], "hr.photo", "emp %d" % emp_id)
+        await run_in_threadpool(photo_cut, emp_id, jpg)   # make the ID-card cut-out now, so the card opens fast
         return {"ok": True}
 
     @app.delete("/api/hrms/photo/{emp_id}")
@@ -1813,6 +1815,7 @@ def register(app, db, get_session, audit, data_dir):
         if not can_manage_photo(e, emp_id):
             raise HTTPException(status_code=403, detail="Not allowed.")
         (root / "photos" / ("%d.jpg" % emp_id)).unlink(missing_ok=True)
+        (root / "photos" / ("%d_cut.png" % emp_id)).unlink(missing_ok=True)
         with closing(db()) as conn:
             conn.execute("UPDATE hr_profiles SET photo=NULL WHERE employee_id=?", (emp_id,))
             conn.commit()
@@ -1861,7 +1864,20 @@ def register(app, db, get_session, audit, data_dir):
         info, qr = id_info(emp_id)
         f = root / "photos" / ("%d.jpg" % emp_id)
         photo_bytes = f.read_bytes() if f.is_file() else None
-        return info, idcard.front(info, photo_bytes, qr), idcard.back()
+        return info, idcard.front(info, photo_bytes, qr, photo_cut(emp_id, photo_bytes)), idcard.back()
+
+    def photo_cut(emp_id, photo_bytes):
+        """The photo with its background removed, made once and kept next to the photo."""
+        if not photo_bytes:
+            return None
+        c = root / "photos" / ("%d_cut.png" % emp_id)
+        if c.is_file() and c.stat().st_mtime >= (root / "photos" / ("%d.jpg" % emp_id)).stat().st_mtime:
+            return c.read_bytes()
+        import idcard
+        png = idcard.cutout(photo_bytes)
+        if png:
+            c.write_bytes(png)
+        return png
 
     @app.get("/api/hrms/idcard/{emp_id}/{part}")
     async def id_card(emp_id: int, part: str, request: Request):

@@ -177,12 +177,47 @@ def soft(layer, radius):
     return small.resize(layer.size, Image.BILINEAR)
 
 
+# ------------------------------------------------------------------ photo cut-out
+_SESSION = None
+
+
+def cutout(jpg):
+    """Remove the background of a portrait (U^2-Net small model, runs offline on the CPU).
+    Returns PNG bytes with transparency, or None when it can't be done (then the plain photo is used)."""
+    global _SESSION
+    try:
+        import numpy as np
+        import onnxruntime as ort
+        if _SESSION is None:
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 2
+            _SESSION = ort.InferenceSession(str(HERE / "models" / "u2netp.onnx"), opts, providers=["CPUExecutionProvider"])
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(jpg))).convert("RGB")
+        x = np.asarray(im.resize((320, 320), Image.LANCZOS)).astype(np.float32) / 255.0
+        x = (x - np.array([0.485, 0.456, 0.406], dtype=np.float32)) / np.array([0.229, 0.224, 0.225], dtype=np.float32)
+        x = x.transpose(2, 0, 1)[None].astype(np.float32)
+        o = _SESSION.run(None, {_SESSION.get_inputs()[0].name: x})[0][0, 0]
+        o = (o - o.min()) / (o.max() - o.min() + 1e-8)
+        o = np.clip((o - 0.08) / 0.84, 0, 1)                     # firmer edges
+        if o.mean() < 0.05:                                        # nobody found: keep the plain photo
+            return None
+        a = Image.fromarray((o * 255).astype("uint8")).resize(im.size, Image.LANCZOS)
+        out = im.convert("RGBA")
+        out.putalpha(a)
+        buf = io.BytesIO()
+        out.save(buf, "PNG")
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
 # ------------------------------------------------------------------ front
-def front(info, photo=None, qr_text=""):
-    """info: name, designation, emp_code, phone. qr_text: what the QR code holds."""
+def front(info, photo=None, qr_text="", cut=None):
+    """info: name, designation, emp_code, phone. qr_text: what the QR code holds.
+    photo: JPEG bytes; cut: the same photo with the background removed (PNG), used when there."""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 255))
     # card body: deep teal at the bottom, lighter teal at the top
-    img.paste(vgrad(W, H, [(0, (34, 150, 140)), (0.45, (20, 112, 106)), (1, TEAL_DARK)]), (0, 0))
+    img.paste(vgrad(W, H, [(0, (112, 156, 156)), (0.40, (52, 128, 124)), (0.75, (16, 86, 90)), (1, (9, 60, 70))]), (0, 0))
     # soft light bloom top-left
     bloom = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(bloom).ellipse((-W * 0.4, -H * 0.25, W * 0.9, H * 0.45), fill=(255, 255, 255, 70))
@@ -217,31 +252,34 @@ def front(info, photo=None, qr_text=""):
     ft = font(38, 500)
     draw_spaced(ImageDraw.Draw(img), (tx + 4 * S, ly + 100 * S), "TECH EXPERTS", ft, (16, 118, 110), spacing=4)
 
-    # photo: printed into the card (no frame, no shadow); edges feathered and the bottom fades into the panel
-    phx0, phy0, phx1, phy1 = int(W * 0.33), int(H * 0.215), int(W * 0.90), int(H * 0.62)
+    # photo: the person stands on the card (background removed), cut straight at the bottom with a thin cyan line
+    phx0, phy0, phx1, phy1 = int(W * 0.335), int(H * 0.215), int(W * 0.865), int(H * 0.605)
     pw2, ph2 = phx1 - phx0, phy1 - phy0
     pim = None
-    if photo:
+    for src in (cut, photo):
+        if not src:
+            continue
         try:
-            pim = ImageOps.exif_transpose(Image.open(io.BytesIO(photo))).convert("RGB")
-            pim = ImageOps.fit(pim, (pw2, ph2), Image.LANCZOS, centering=(0.5, 0.3))
+            pim = ImageOps.exif_transpose(Image.open(io.BytesIO(src))).convert("RGBA")
+            pim = ImageOps.fit(pim, (pw2, ph2), Image.LANCZOS, centering=(0.5, 0.25))
+            if src is photo:   # no cut-out: rounded top corners so it still sits on the panel
+                m = Image.new("L", (pw2, ph2), 0)
+                ImageDraw.Draw(m).rounded_rectangle((0, 0, pw2 - 1, ph2 + 40 * S), 22 * S, fill=255)
+                pim.putalpha(m)
+            break
         except Exception:
             pim = None
-    if pim is None:
-        pim = vgrad(pw2, ph2, [(0, (196, 226, 221)), (1, (128, 186, 180))])
+    if pim is None:            # no photo yet: initials in a soft circle
+        pim = Image.new("RGBA", (pw2, ph2), (0, 0, 0, 0))
         d = ImageDraw.Draw(pim)
+        r = int(pw2 * 0.36)
+        d.ellipse((pw2 // 2 - r, ph2 // 2 - r - 20 * S, pw2 // 2 + r, ph2 // 2 + r - 20 * S), fill=(18, 128, 118, 200))
         ini = "".join(w[0] for w in (info.get("name") or "?").split()[:2]).upper()
-        fi = font(190, 700)
+        fi = font(170, 700)
         d.text(((pw2 - text_w(ini, fi)) // 2, ph2 // 2 - 140 * S), ini, font=fi, fill=(255, 255, 255))
-    # soft teal grade so the photo takes the card's colour
-    tint = vgrad(pw2, ph2, [(0, (225, 243, 240)), (0.6, (150, 205, 198)), (1, (40, 120, 114))])
-    pim = Image.blend(pim, tint, 0.07)
-    m = Image.new("L", (pw2, ph2), 0)
-    ImageDraw.Draw(m).rounded_rectangle((10 * S, 10 * S, pw2 - 10 * S, ph2 - 10 * S), 26 * S, fill=255)
-    m = soft(m, 6 * S)
-    fade = vgrad(pw2, ph2, [(0, (255, 255, 255)), (0.78, (255, 255, 255)), (1, (0, 0, 0))]).convert("L")
-    m = ImageChops.multiply(m, fade)
-    img.paste(pim, (phx0, phy0), m)
+    img.alpha_composite(pim, (phx0, phy0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((phx0 - 6 * S, phy1 - 2 * S, phx1 + 10 * S, phy1 + 2 * S), fill=(64, 214, 200, 255))
 
     # left tab: AGILE / TECH EXPERTS written upwards
     tx0, ty0, tx1, ty1 = int(W * 0.0), int(H * 0.535), int(W * 0.235), int(H * 0.875)
@@ -264,7 +302,7 @@ def front(info, photo=None, qr_text=""):
     d = ImageDraw.Draw(img)
     nx, max_w = int(W * 0.31), int(W * 0.62)
     name = (info.get("name") or "").strip()
-    fn = fit_font(name, max_w, 64, 700)
+    fn = fit_font(name, max_w, 72, 700)
     d.text((nx, int(H * 0.64)), name, font=fn, fill=(255, 255, 255))
     if info.get("designation"):
         fd = fit_font(info["designation"], max_w, 36, 500)

@@ -49,7 +49,8 @@ Everything also shows in the portal's Notifications for that person only.
 front and back, with buttons for front PNG, back PNG, a print PDF and Print. The card is drawn on the server
 (`backend/idcard.py`, Pillow, Montserrat font in `backend/assets/fonts`, logo `backend/assets/logo-mark.png`), so the screen,
 the downloads and the print are the same picture.
-- Front: logo, photo, name, designation, "Corporate ID details" with employee ID and mobile, and a QR code (name, designation,
+- Front: logo, the photo with its background removed (the person stands on the card, cut straight at the bottom over a
+  thin cyan line; done offline with the small U^2-Net model in `backend/assets/models`, needs onnxruntime), name, designation, "Corporate ID details" with employee ID and mobile, and a QR code (name, designation,
   ID, mobile, email, website).
 - Back: company branding only.
 - Size 54 x 86 mm (standard PVC card, CR80). The PDF holds both sides at real size on A4 with cut marks; print at 100%.
