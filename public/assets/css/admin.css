@@ -301,3 +301,22 @@ a.mtile:hover{border-color:#2de2d0}
   body.print-id #idcard{position:fixed;left:10mm;top:10mm;width:120mm;box-shadow:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   body.print-id .idc-chg{display:none}
 }
+/* ---- durations, flags, tracker, owner, ID card font ---- */
+.sla{display:inline-flex;align-items:center;gap:3px;font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;white-space:nowrap}
+.sla.g{background:#dcfce7;color:#166534}
+.sla.o{background:#ffedd5;color:#c2410c}
+.sla.b{background:#efe3d6;color:#7c3f12}
+.sla.r{background:#fee2e2;color:#b91c1c}
+.flag{font-size:15px}
+.tbl tr.flagrow td{background:#fff5f5}
+.slabar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:-4px 0 16px}
+.kpis.trk{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+.pill.owner{background:#0a3d44;color:#7fe9dc}
+.tarea{width:100%;font:inherit;padding:8px 10px;border:1px solid #cfe1df;border-radius:9px;box-sizing:border-box}
+.sr-file{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+.idc-chg{position:relative;font-size:13px;padding:7px 14px;background:#0b6f6a;color:#fff}
+.idc-chg:hover{background:#095a56}
+.idcard,.idcard *{font-family:Outfit,"Plus Jakarta Sans",system-ui,sans-serif}
+.idc-co{font-family:Michroma,Outfit,sans-serif!important;font-size:12px;letter-spacing:.08em}
+.idc-info h3{font-family:Michroma,Outfit,sans-serif!important;font-size:19px;letter-spacing:.03em;text-transform:uppercase}
+.idc-grid b{font-weight:600;font-size:14px}

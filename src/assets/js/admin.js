@@ -52,8 +52,17 @@
     return d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   }
   function day(s) { var d = new Date(s); return isNaN(d) ? esc(s) : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }); }
+  // a random ID for this browser, sent with every request so the activity log can tell devices apart
+  // (a browser cannot read the computer's MAC address)
+  function device() {
+    var v = "";
+    try { v = localStorage.getItem("ate-device") || ""; if (!v) { v = "D-" + Math.random().toString(36).slice(2, 8).toUpperCase() + Date.now().toString(36).slice(-4).toUpperCase(); localStorage.setItem("ate-device", v); } } catch (e) { v = ""; }
+    return v;
+  }
+  window.ATE_DEVICE = device;
   function call(method, path, body, background) {
     var hd = body ? { "Content-Type": "application/json" } : {};
+    hd["X-Device"] = device();
     if (background) hd["X-Background"] = "1";
     return fetch(API + path, {
       method: method, credentials: "include",
@@ -397,6 +406,11 @@
     m.className = "cdrawer amodal"; m.innerHTML = '<div class="cdrawer-in">' + html + "</div>";
     document.body.appendChild(m);
     m.addEventListener("click", function (e) { if (e.target === m || e.target.hasAttribute("data-close")) m.remove(); });
+    // close with Escape or when the page changes
+    function gone() { m.remove(); window.removeEventListener("hashchange", gone); document.removeEventListener("keydown", esc1); }
+    function esc1(e) { if (e.key === "Escape" && document.body.contains(m) && m === document.querySelector(".amodal:last-of-type")) gone(); }
+    window.addEventListener("hashchange", gone);
+    document.addEventListener("keydown", esc1);
     return m;
   }
 
@@ -461,17 +475,17 @@
         h += '<div class="tblw"><table class="tbl team"><thead><tr><th>Team member</th><th>Reports to</th><th>Access</th><th>Status</th><th>Password</th><th class="acts">Actions</th></tr></thead><tbody>';
         d.employees.forEach(function (u) {
           var self = u.id === d.me.id, adm = u.role === "admin";
-          var locked = !isAdmin && (adm || self || u.rights.some(function (p) { return d.me.perms.indexOf(p) < 0; }));
+          var locked = (!isAdmin && (adm || self || u.rights.some(function (p) { return d.me.perms.indexOf(p) < 0; }))) || (u.is_owner && !d.me.is_owner);
           h += '<tr><td><div class="pchip in">' + (window.ATE_AVATAR ? window.ATE_AVATAR({ api: API, esc: esc }, u.id, u.photo, u.name || u.username) : "") + "<div><b>" + esc(u.name || u.username) + "</b>" + (self ? ' <span class="pill">you</span>' : "") + "<span>" + esc(u.username) +
             (u.designation ? " · " + esc(u.designation) : "") + (u.team_size ? " · team of " + u.team_size : "") + "</span></div></div></td>" +
             "<td>" + (u.reports_to ? esc(u.manager_name || u.manager_username) : '<span class="muted2">—</span>') + "</td>" +
-            "<td>" + (adm ? '<span class="pill voice">Admin · everything</span>' : '<span class="pill">' + u.rights.length + " rights</span>") + "</td>" +
+            "<td>" + (u.is_owner ? '<span class="pill owner">Owner</span> ' : "") + (adm ? '<span class="pill voice">Admin · everything</span>' : '<span class="pill">' + u.rights.length + " rights</span>") + "</td>" +
             "<td>" + (u.active ? '<span class="pill good">Active</span>' : '<span class="pill off">Disabled</span>') + "</td>" +
             '<td><div class="pwbox"><input type="password" data-e-pw="' + u.id + '" placeholder="New password" autocomplete="new-password"' + (locked && !self ? " disabled" : "") +
             '><button class="abtn g sm" type="button" data-e-pwsave="' + u.id + '"' + (locked && !self ? " disabled" : "") + ">Set</button></div></td>" +
             '<td class="acts"><button class="abtn sm" type="button" data-e-edit="' + u.id + '"' + (locked || (self && !isAdmin) ? " disabled" : "") + ">Edit</button>" +
             (self || locked ? "" : ' <button class="abtn sm g" type="button" data-e-active="' + u.id + '" data-v="' + (u.active ? 0 : 1) + '">' + (u.active ? "Disable" : "Enable") + "</button>") +
-            (isAdmin && !self ? ' <button class="abtn r sm" type="button" data-e-del="' + u.id + '">Delete</button>' : "") + "</td></tr>";
+            (isAdmin && !self && !u.is_owner ? ' <button class="abtn r sm" type="button" data-e-del="' + u.id + '">Delete</button>' : "") + "</td></tr>";
         });
         h += '</tbody></table></div><p class="msg" id="tem"></p>';
       }
@@ -594,7 +608,7 @@
     VIEWS[v] = function (sub) {
       if (!window.ATE_HRMS) { main.innerHTML = '<p class="empty">HR module did not load. Refresh the page.</p>'; return; }
       window.ATE_HRMS({ main: main, call: call, get: get, esc: esc, inr: inr, num: num, day: day, when: when, say: say, head: head, kpi: kpi,
-                        loading: loading, fail: fail, api: API, me: ME }, v, sub);
+                        loading: loading, fail: fail, api: API, me: ME, hr: HR }, v, sub);
     };
   });
   VIEWS.jobs = hiringView("jobs");
@@ -602,9 +616,13 @@
   VIEWS.activity = function () {
     loading();
     get("/admin/audit?limit=200").then(function (d) {
-      var h = head("Activity log", "Who changed what: logins, roles, leads, conversations, hiring, invoices and more.") + '<div class="tblw"><table class="tbl"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th></tr></thead><tbody>';
-      if (!d.items.length) h += '<tr><td colspan="4" class="empty">Nothing yet.</td></tr>';
-      d.items.forEach(function (x) { h += "<tr><td>" + when(x.at) + "</td><td>" + esc(x.actor) + "</td><td>" + esc(x.action) + "</td><td>" + esc(x.detail) + "</td></tr>"; });
+      var h = head("Activity log", "Who changed what, with their employee ID, IP address and device. The owner's own changes are not logged.") +
+        '<div class="tblw"><table class="tbl"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th><th>From</th></tr></thead><tbody>';
+      if (!d.items.length) h += '<tr><td colspan="5" class="empty">Nothing yet.</td></tr>';
+      d.items.forEach(function (x) {
+        h += '<tr><td class="nowrap">' + when(x.at) + "</td><td><b>" + esc(x.actor) + "</b>" + (x.emp_code ? '<br><span class="muted2">' + esc(x.emp_code) + "</span>" : "") + "</td><td>" + esc(x.action) + '</td><td class="msgc">' + esc(x.detail) +
+          '</td><td class="nowrap">' + (x.ip ? "IP " + esc(x.ip) : "") + (x.agent ? '<br><span class="muted2">' + esc(x.agent) + "</span>" : "") + (x.device ? '<br><span class="muted2">Device ' + esc(x.device) + "</span>" : "") + "</td></tr>";
+      });
       main.innerHTML = h + "</tbody></table></div>";
     }).catch(fail);
   };

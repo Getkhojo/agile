@@ -332,7 +332,8 @@ def org_schema():
     }
 
 
-def layout(c, *, title, description, body, active="", schema=None, noindex=False, inner=True, home=False):
+def layout(c, *, title, description, body, active="", schema=None, noindex=False, inner=True, home=False, chat=True):
+    chat_tag = ('<script src="%s?v=%s" defer></script>' % (c.asset('js/chat.js'), ASSET_VER)) if chat else ""
     full_title = title if home else "%s | %s" % (title, SITE["brand"])
     schemas = [org_schema()] if home or not schema else []
     if home:
@@ -406,7 +407,7 @@ def layout(c, *, title, description, body, active="", schema=None, noindex=False
 <script>window.ATE_ROOT={json.dumps(c.prefix)};</script>
 <script src="{c.asset('js/config.js')}?v={ASSET_VER}"></script>
 <script src="{c.asset('js/site.js')}?v={ASSET_VER}" defer></script>
-<script src="{c.asset('js/chat.js')}?v={ASSET_VER}" defer></script>
+{chat_tag}
 </body>
 </html>
 '''
@@ -1173,7 +1174,7 @@ def page_leads():
     body = ('<div class="stack" style="margin-top:30px"><section class="band glass">'
             '<p class="lead">Leads moved to the <a href="%s" style="text-decoration:underline">staff portal</a>.</p>'
             '</section></div><script>location.replace(%s)</script>') % (target, json.dumps(target))
-    return c, layout(c, title="Leads", description="Staff portal.", body=body, noindex=True)
+    return c, layout(c, title="Leads", description="Staff portal.", body=body, noindex=True, chat=False)
 
 
 def page_admin():
@@ -1188,7 +1189,7 @@ def page_admin():
 <script src="{c.asset('js/hiring.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/hrms.js')}?v={ASSET_VER}" defer></script>
 <script src="{c.asset('js/admin.js')}?v={ASSET_VER}" defer></script>'''
-    return c, layout(c, title="Staff Portal", description="Agile Tech Expert staff and admin portal.", body=body, noindex=True)
+    return c, layout(c, title="Staff Portal", description="Agile Tech Expert staff and admin portal.", body=body, noindex=True, chat=False)
 
 
 def page_client_home():
@@ -1231,7 +1232,7 @@ def page_client_home():
   if(lo)lo.addEventListener('click',function(){fetch(API+'/auth/logout',{method:'POST',credentials:'include'}).then(function(){location.replace('LOGIN_URL')},function(){location.replace('LOGIN_URL')})});
 })();
 </script>'''.replace("LOGIN_URL", login)
-    return c, layout(c, title="Client Portal", description="Agile Tech Expert client dashboard.", body=head + script, noindex=True)
+    return c, layout(c, title="Client Portal", description="Agile Tech Expert client dashboard.", body=head + script, noindex=True, chat=False)
 
 
 def llms_txt():

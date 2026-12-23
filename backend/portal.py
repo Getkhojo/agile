@@ -92,6 +92,10 @@ def init_tables(db):
         CREATE TABLE IF NOT EXISTS audit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, actor TEXT, action TEXT, detail TEXT);
         """)
+        have = [r[1] for r in conn.execute("PRAGMA table_info(audit_log)")]
+        for col in ("emp_code", "ip", "device", "agent"):
+            if col not in have:
+                conn.execute("ALTER TABLE audit_log ADD COLUMN %s TEXT" % col)
         for table, col, decl in (("clients", "contact_name", "TEXT"), ("clients", "phone", "TEXT"),
                                  ("clients", "email", "TEXT"), ("clients", "notes", "TEXT"),
                                  ("leads", "notes", "TEXT"), ("leads", "updated_by", "TEXT")):
@@ -101,10 +105,30 @@ def init_tables(db):
         conn.commit()
 
 
+NO_TRACE = {"ticket.add", "ticket.close"}     # logged without IP and device
+
+
 def audit(actor, action, detail=""):
+    """Activity log line with the person's employee ID, IP address and browser/device. The owner's own actions
+    are not logged (owner's choice: testing would fill the log)."""
+    import access
     with closing(S.db()) as conn:
-        conn.execute("INSERT INTO audit_log (at,actor,action,detail) VALUES (?,?,?,?)",
-                     (_iso(), actor, action, detail[:500]))
+        try:
+            if actor and actor == access.owner_username(conn):
+                return
+        except Exception:
+            pass
+        info = {} if action in NO_TRACE else (access.REQ.get() or {})
+        code = None
+        if actor and action not in NO_TRACE:
+            try:
+                r = conn.execute("SELECT p.emp_code FROM employees e JOIN hr_profiles p ON p.employee_id=e.id WHERE e.username=?",
+                                 (actor,)).fetchone()
+                code = r[0] if r else None
+            except Exception:
+                code = None
+        conn.execute("INSERT INTO audit_log (at,actor,action,detail,emp_code,ip,device,agent) VALUES (?,?,?,?,?,?,?,?)",
+                     (_iso(), actor, action, detail[:500], code, info.get("ip"), info.get("device"), info.get("agent")))
         conn.commit()
 
 
@@ -538,6 +562,7 @@ def register(app, db, get_session, hash_pw):
             emps = []
             has_prof = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hr_profiles'").fetchone()
             rows = conn.execute("""SELECT e.id,e.username,e.name,e.role,e.perms,e.active,e.created_at,e.designation,e.reports_to,
+                                   COALESCE(e.is_owner,0) AS is_owner,
                                    %s AS photo,
                                    m.name AS manager_name, m.username AS manager_username,
                                    (SELECT COUNT(*) FROM employees t WHERE t.reports_to=e.id AND t.active=1) AS team_size
@@ -553,7 +578,7 @@ def register(app, db, get_session, hash_pw):
                                 "c.created_at,(SELECT COALESCE(SUM(total),0) FROM invoices i WHERE i.client_id=c.id "
                                 "AND i.status='unpaid') AS due FROM clients c ORDER BY c.active DESC, c.company").fetchall()
         return {"employees": emps, "clients": [dict(r) for r in clis], "catalog": _catalog(),
-                "me": {"id": me["id"], "is_admin": me["role"] == "admin", "perms": me["perms"]}}
+                "me": {"id": me["id"], "is_admin": me["role"] == "admin", "is_owner": bool(me.get("is_owner")), "perms": me["perms"]}}
 
     @app.post("/api/admin/employees")
     def create_employee(body: EmployeeIn, request: Request):
@@ -574,6 +599,13 @@ def register(app, db, get_session, hash_pw):
                 raise HTTPException(status_code=409, detail="That username is already taken.")
         audit(e["username"], "employee.create", "%s (%s%s)" % (u, "admin" if body.admin else ", ".join(perms) or "no rights",
                                                               ", reports to %s" % mgr if mgr else ""))
+        try:
+            import hrms
+            with closing(db()) as conn:
+                hrms.assign_code(conn, cur.lastrowid)
+                conn.commit()
+        except Exception:
+            pass
         return {"ok": True, "id": cur.lastrowid}
 
     @app.post("/api/admin/clients")
@@ -638,7 +670,7 @@ def register(app, db, get_session, hash_pw):
         return {"ok": True}
 
     def _target(conn, user_id):
-        t = conn.execute("SELECT id, username, role, perms FROM employees WHERE id=?", (user_id,)).fetchone()
+        t = conn.execute("SELECT id, username, role, perms, COALESCE(is_owner,0) AS is_owner FROM employees WHERE id=?", (user_id,)).fetchone()
         if not t:
             raise HTTPException(status_code=404, detail="User not found.")
         return dict(t)
@@ -652,6 +684,8 @@ def register(app, db, get_session, hash_pw):
             t_rights = set(access.effective(conn, t))
         if e["role"] != "admin" and (t["role"] == "admin" or not t_rights <= set(e["perms"])):
             raise HTTPException(status_code=403, detail="Only an admin can change this person's login.")
+        if t.get("is_owner") and not e.get("is_owner"):
+            raise HTTPException(status_code=403, detail="This is the owner's account. Only the owner can change its login, password or rights.")
         if user_id == e["id"] and (body.active is False or ("admin" in given and body.admin is False and e["role"] == "admin")):
             raise HTTPException(status_code=422, detail="You cannot deactivate or demote your own admin account.")
         if e["role"] != "admin" and user_id == e["id"] and ({"admin", "perms"} & given):
@@ -665,6 +699,8 @@ def register(app, db, get_session, hash_pw):
             raise HTTPException(status_code=422, detail="You cannot remove your own account.")
         with closing(db()) as conn:
             t = _target(conn, user_id)
+            if t["is_owner"]:
+                raise HTTPException(status_code=403, detail="The owner's account cannot be deleted.")
             if t["role"] == "admin" and conn.execute(
                     "SELECT COUNT(*) FROM employees WHERE role='admin' AND active=1 AND id!=?", (user_id,)).fetchone()[0] == 0:
                 raise HTTPException(status_code=422, detail="Keep at least one active admin.")

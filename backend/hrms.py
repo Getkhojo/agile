@@ -44,7 +44,10 @@ DEFAULT_SETTINGS = {
     "esi_on": "1", "esi_limit": "21000", "esi_emp_rate": "0.75", "esi_er_rate": "3.25",
     "pt_monthly": "0",              # Uttar Pradesh has no professional tax
     "basic_pct": "50", "hra_pct": "40",
+    "emp_code_format": "ATE{NNNN}", "emp_code_next": "1",   # {YYYY} {YY} {MM} and {NNN...} (counter, zero-padded)
 }
+FLAG_HOURS = 12
+
 DEFAULT_LEAVES = [("CL", "Casual leave", 12, 1, 0, 1), ("EL", "Earned leave", 15, 1, 30, 0),
                   ("SL", "Sick leave", 6, 1, 0, 1), ("LOP", "Leave without pay", 0, 0, 0, 1)]
 DOC_TYPES = ["Offer letter", "Appointment letter", "Aadhaar", "PAN card", "Photo", "Education certificate",
@@ -178,6 +181,7 @@ class TaskPatch(BaseModel):
     assignee_id: int | None = None
     due: str | None = None
     priority: str | None = None
+    reason: str = Field(default="", max_length=500)
 
 
 class TicketIn(BaseModel):
@@ -196,6 +200,12 @@ class TicketPatch(BaseModel):
     internal: bool = False
     assignee_id: int | None = None
     priority: str | None = None
+    reason: str = Field(default="", max_length=500)
+    subject: str | None = Field(default=None, max_length=200)
+    details: str | None = Field(default=None, max_length=6000)
+    customer: str | None = Field(default=None, max_length=160)
+    contact: str | None = Field(default=None, max_length=160)
+    category: str | None = Field(default=None, max_length=60)
 
 
 class ProfileIn(BaseModel):
@@ -298,12 +308,62 @@ def init_tables(db):
             for code, name, quota, paid, carry, half in DEFAULT_LEAVES:
                 conn.execute("INSERT INTO hr_leave_types (code,name,quota,paid,carry_max,half_day) VALUES (?,?,?,?,?,?)",
                              (code, name, quota, paid, carry, half))
+        for table, cols in (("hr_tasks", ("seen_at TEXT", "transfers INTEGER NOT NULL DEFAULT 0", "flag_cleared INTEGER NOT NULL DEFAULT 0")),
+                            ("hr_tickets", ("seen_at TEXT", "transfers INTEGER NOT NULL DEFAULT 0", "flag_cleared INTEGER NOT NULL DEFAULT 0"))):
+            have = [r[1] for r in conn.execute("PRAGMA table_info(%s)" % table)]
+            for col in cols:
+                if col.split()[0] not in have:
+                    conn.execute("ALTER TABLE %s ADD COLUMN %s" % (table, col))
         if "photo" not in [r[1] for r in conn.execute("PRAGMA table_info(hr_profiles)")]:
             conn.execute("ALTER TABLE hr_profiles ADD COLUMN photo TEXT")
         cols = [r[1] for r in conn.execute("PRAGMA table_info(staff_notifications)")]
         if cols and "to_emp" not in cols:
             conn.execute("ALTER TABLE staff_notifications ADD COLUMN to_emp INTEGER")
         conn.commit()
+        for (eid,) in conn.execute("""SELECT e.id FROM employees e LEFT JOIN hr_profiles p ON p.employee_id=e.id
+                                      WHERE p.emp_code IS NULL OR p.emp_code='' ORDER BY e.id""").fetchall():
+            assign_code(conn, eid)
+        conn.commit()
+
+
+def make_code(fmt, n, when=None):
+    when = when or datetime.now(IST)
+    out = fmt.replace("{YYYY}", when.strftime("%Y")).replace("{YY}", when.strftime("%y")).replace("{MM}", when.strftime("%m"))
+    m = re.search(r"\{(N+)\}", out)
+    num = str(n).zfill(len(m.group(1))) if m else str(n)
+    return (out[:m.start()] + num + out[m.end():]) if m else out + num
+
+
+def assign_code(conn, emp_id):
+    """Give an employee the next employee ID from the HR format (if they have none). HR can edit it later."""
+    conn.execute("INSERT OR IGNORE INTO hr_profiles (employee_id) VALUES (?)", (emp_id,))
+    cur = conn.execute("SELECT emp_code FROM hr_profiles WHERE employee_id=?", (emp_id,)).fetchone()
+    if cur and cur[0]:
+        return cur[0]
+    S = settings(conn)
+    fmt = S.get("emp_code_format") or "ATE{NNNN}"
+    n = int(fnum(S, "emp_code_next", 1)) or 1
+    for _ in range(10000):
+        code = make_code(fmt, n).upper()
+        n += 1
+        if not conn.execute("SELECT 1 FROM hr_profiles WHERE upper(emp_code)=?", (code,)).fetchone():
+            break
+    conn.execute("UPDATE hr_profiles SET emp_code=? WHERE employee_id=?", (code, emp_id))
+    conn.execute("INSERT OR REPLACE INTO hr_settings (key, value) VALUES ('emp_code_next', ?)", (str(n),))
+    return code
+
+
+def age_hours(created, end=None):
+    try:
+        a = datetime.fromisoformat(created)
+        b = datetime.fromisoformat(end) if end else _now()
+        if a.tzinfo is None:
+            a = a.replace(tzinfo=timezone.utc)
+        if b.tzinfo is None:
+            b = b.replace(tzinfo=timezone.utc)
+        return round(max(0.0, (b - a).total_seconds() / 3600), 2)
+    except Exception:
+        return 0.0
 
 
 def settings(conn):
@@ -597,6 +657,9 @@ def register(app, db, get_session, audit, data_dir):
             raise HTTPException(status_code=404, detail="Employee not found.")
         return dict(r)
 
+    def name_of(x):
+        return (x["name"] or x["username"]) if x else ""
+
     def emp_email(conn, emp_id):
         r = conn.execute("SELECT email FROM hr_profiles WHERE employee_id=?", (emp_id,)).fetchone()
         return r[0] if r and r[0] else ""
@@ -647,7 +710,7 @@ def register(app, db, get_session, audit, data_dir):
                 pend = len(pending_for(conn, e))
             prof = conn.execute("SELECT * FROM hr_profiles WHERE employee_id=?", (e["id"],)).fetchone()
             below = len(subtree(conn, e["id"]))
-        return {"id": e["id"], "team_size": len(team), "team_all": below, "approvals_pending": pend, "manager": bool(team),
+        return {"id": e["id"], "is_owner": bool(e.get("is_owner")), "team_size": len(team), "team_all": below, "approvals_pending": pend, "manager": bool(team),
                 "can_approve_all": e["role"] == "admin" or has(e, "approvals.all"), "profile": dict(prof) if prof else {}}
 
     # ================================================================ settings, holidays
@@ -661,17 +724,25 @@ def register(app, db, get_session, audit, data_dir):
 
     @app.put("/api/hrms/settings")
     def put_settings(b: SettingsIn, request: Request):
-        e = me(request, "hr.attendance", "hr.leave", "hr.payroll", any_of=True)
+        e = me(request, "hr.attendance", "hr.leave", "hr.payroll", "hr.employees", any_of=True)
         allowed = set(DEFAULT_SETTINGS)
         payroll_keys = {"pf_on", "pf_rate", "pf_wage_cap", "esi_on", "esi_limit", "esi_emp_rate", "esi_er_rate", "pt_monthly",
                         "basic_pct", "hra_pct"}
+        code_keys = {"emp_code_format", "emp_code_next"}
         with closing(db()) as conn:
             for k, v in b.values.items():
                 if k not in allowed:
                     continue
                 if k in payroll_keys and not has(e, "hr.payroll"):
                     raise HTTPException(status_code=403, detail="Payroll settings need the Payroll right.")
-                if k not in payroll_keys and not (has(e, "hr.attendance") or has(e, "hr.leave")):
+                if k in code_keys:
+                    if not has(e, "hr.employees"):
+                        raise HTTPException(status_code=403, detail="Employee ID format needs the Employees right.")
+                    if k == "emp_code_format" and not re.fullmatch(r"[A-Za-z0-9/_\-{}]{1,30}", str(v)):
+                        raise HTTPException(status_code=422, detail="Format may use letters, numbers, - / _ and {YYYY} {YY} {MM} {NNNN}.")
+                    if k == "emp_code_next" and not str(v).isdigit():
+                        raise HTTPException(status_code=422, detail="Next number must be a number.")
+                elif k not in payroll_keys and not (has(e, "hr.attendance") or has(e, "hr.leave")):
                     raise HTTPException(status_code=403, detail="You don't have the right for this setting.")
                 conn.execute("INSERT OR REPLACE INTO hr_settings (key, value) VALUES (?, ?)", (k, str(v)[:200].strip()))
             conn.commit()
@@ -1336,6 +1407,8 @@ def register(app, db, get_session, audit, data_dir):
     # ================================================================ tasks
     def task_out(conn, r):
         d = dict(r)
+        d["hours"] = age_hours(r["created_at"], r["done_at"] or (r["updated_at"] if r["status"] == "cancelled" else None))
+        d["flagged"] = d["hours"] > FLAG_HOURS and not r["flag_cleared"]
         for k, col in (("assignee", "assignee_id"), ("creator", "created_by_id")):
             x = conn.execute("SELECT name, username FROM employees WHERE id=?", (r[col],)).fetchone() if r[col] else None
             d[k] = (x["name"] or x["username"]) if x else ""
@@ -1407,6 +1480,10 @@ def register(app, db, get_session, audit, data_dir):
             r = conn.execute("SELECT * FROM hr_tasks WHERE id=?", (tid,)).fetchone()
             if not r or not task_visible(conn, e, r):
                 raise HTTPException(status_code=404, detail="Not found.")
+            if r["assignee_id"] == e["id"] and not r["seen_at"]:
+                conn.execute("UPDATE hr_tasks SET seen_at=? WHERE id=?", (_iso(), tid))
+                conn.commit()
+                r = conn.execute("SELECT * FROM hr_tasks WHERE id=?", (tid,)).fetchone()
             notes = [dict(x) for x in conn.execute("SELECT * FROM hr_task_notes WHERE task_id=? ORDER BY id", (tid,))]
             return {"task": task_out(conn, r), "notes": notes}
 
@@ -1439,23 +1516,42 @@ def register(app, db, get_session, audit, data_dir):
                         raise HTTPException(status_code=422, detail="Unknown priority.")
                     sets.append(k + "=?")
                     args.append(_d(v).isoformat() if k == "due" and v else (v.strip() if isinstance(v, str) else v) or None)
-            if "assignee_id" in b.model_fields_set and b.assignee_id:
+            moved = ""
+            if "assignee_id" in b.model_fields_set and b.assignee_id and b.assignee_id != r["assignee_id"]:
                 if not boss or not can_assign(conn, e, b.assignee_id):
                     raise HTTPException(status_code=403, detail="You cannot give this task to that person.")
-                sets.append("assignee_id=?")
+                if not e.get("is_owner") and len(b.reason.strip()) < 5:
+                    raise HTTPException(status_code=422, detail="Write the reason for the transfer.")
+                old, new = emp_row(conn, r["assignee_id"]) if r["assignee_id"] else None, emp_row(conn, b.assignee_id)
+                sets += ["assignee_id=?", "transfers=transfers+1", "seen_at=NULL"]
                 args.append(b.assignee_id)
+                moved = "Transferred from %s to %s.%s" % (name_of(old), name_of(new), (" Reason: " + b.reason.strip()) if b.reason.strip() else "")
             if sets:
                 conn.execute("UPDATE hr_tasks SET %s, updated_at=? WHERE id=?" % ",".join(sets), (*args, _iso(), tid))
-            text = b.comment.strip()
+            text = (moved + " " + b.comment.strip()).strip()
             if b.status:
                 text = ("Status: %s. " % b.status.replace("_", " ") + text).strip()
             if text:
                 conn.execute("INSERT INTO hr_task_notes (task_id, by_id, by_name, text, at) VALUES (?,?,?,?,?)",
                              (tid, e["id"], e["name"] or e["username"], text, _iso()))
             conn.commit()
+        if moved:
+            notify_to(b.assignee_id, "Task given to you: %s" % r["title"], moved[:200], "#mytasks")
+            mail_to(b.assignee_id, "Task given to you: %s" % r["title"], moved)
+            audit(e["username"], "task.transfer", "%d %s: %s" % (tid, r["title"][:60], moved[:300]))
         other = r["created_by_id"] if e["id"] == r["assignee_id"] else r["assignee_id"]
         if other and other != e["id"] and (b.status or b.comment.strip()):
             notify_to(other, "Task update: %s" % r["title"], text[:200], "#mytasks")
+        return {"ok": True}
+
+    @app.post("/api/hrms/tasks/{tid}/unflag")
+    def unflag_task(tid: int, request: Request):
+        e = me(request)
+        if not e.get("is_owner"):
+            raise HTTPException(status_code=403, detail="Only the owner can remove a flag.")
+        with closing(db()) as conn:
+            conn.execute("UPDATE hr_tasks SET flag_cleared=1 WHERE id=?", (tid,))
+            conn.commit()
         return {"ok": True}
 
     @app.delete("/api/hrms/tasks/{tid}")
@@ -1501,7 +1597,8 @@ def register(app, db, get_session, audit, data_dir):
             where.append("(t.number LIKE ? OR t.subject LIKE ? OR t.customer LIKE ? OR t.contact LIKE ?)")
             args += ["%" + q.strip()[:60] + "%"] * 4
         with closing(db()) as conn:
-            rows = conn.execute("""SELECT t.*, a.name AS assignee, a.username AS assignee_username, c.name AS creator
+            rows = conn.execute("""SELECT t.*, a.name AS assignee, a.username AS assignee_username, c.name AS creator,
+                                   (SELECT MIN(n.at) FROM hr_ticket_notes n WHERE n.ticket_id=t.id AND n.by_id!=t.created_by_id) AS first_reply
                                    FROM hr_tickets t LEFT JOIN employees a ON a.id=t.assignee_id LEFT JOIN employees c ON c.id=t.created_by_id
                                    WHERE %s ORDER BY CASE t.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'waiting' THEN 2 ELSE 3 END,
                                    CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.id DESC LIMIT 300"""
@@ -1512,7 +1609,16 @@ def register(app, db, get_session, audit, data_dir):
                 for s, n in conn.execute("SELECT status, COUNT(*) FROM hr_tickets GROUP BY status"):
                     counts[s] = n
                 counts["queue"] = conn.execute("SELECT COUNT(*) FROM hr_tickets WHERE assignee_id IS NULL AND status NOT IN ('resolved','closed')").fetchone()[0]
-        return {"items": [dict(r) for r in rows], "people": people, "manage": allt, "counts": counts}
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["hours"] = age_hours(r["created_at"], r["resolved_at"] if r["status"] in ("resolved", "closed") else None)
+            d["flagged"] = d["hours"] > FLAG_HOURS and not r["flag_cleared"]
+            items.append(d)
+        if not people:
+            with closing(db()) as conn:
+                people = [dict(x) for x in conn.execute("SELECT id, name, username FROM employees WHERE active=1 ORDER BY name")]
+        return {"items": items, "people": people, "manage": allt, "counts": counts, "owner": bool(e.get("is_owner"))}
 
     @app.post("/api/hrms/tickets")
     def add_ticket(b: TicketIn, request: Request):
@@ -1547,8 +1653,17 @@ def register(app, db, get_session, audit, data_dir):
                                 LEFT JOIN employees c ON c.id=t.created_by_id WHERE t.id=?""", (tid,)).fetchone()
             if not r or not ticket_visible(e, r):
                 raise HTTPException(status_code=404, detail="Not found.")
+            if r["assignee_id"] == e["id"] and not r["seen_at"]:
+                conn.execute("UPDATE hr_tickets SET seen_at=? WHERE id=?", (_iso(), tid))
+                conn.commit()
+                r = conn.execute("""SELECT t.*, a.name AS assignee, c.name AS creator FROM hr_tickets t LEFT JOIN employees a ON a.id=t.assignee_id
+                                    LEFT JOIN employees c ON c.id=t.created_by_id WHERE t.id=?""", (tid,)).fetchone()
             notes = [dict(x) for x in conn.execute("SELECT * FROM hr_ticket_notes WHERE ticket_id=? ORDER BY id", (tid,))]
-        return {"ticket": dict(r), "notes": notes}
+        d = dict(r)
+        d["hours"] = age_hours(r["created_at"], r["resolved_at"] if r["status"] in ("resolved", "closed") else None)
+        d["flagged"] = d["hours"] > FLAG_HOURS and not r["flag_cleared"]
+        return {"ticket": d, "notes": notes, "can_edit": e["role"] == "admin" or has(e, "tickets.manage") or r["created_by_id"] == e["id"],
+                "can_transfer": e["role"] == "admin" or has(e, "tickets.manage") or r["assignee_id"] == e["id"], "owner": bool(e.get("is_owner"))}
 
     @app.patch("/api/hrms/tickets/{tid}")
     def edit_ticket(tid: int, b: TicketPatch, request: Request):
@@ -1569,14 +1684,32 @@ def register(app, db, get_session, audit, data_dir):
                 sets += ["status=?", "resolved_at=?"]
                 args += [b.status, _iso() if b.status in ("resolved", "closed") else None]
                 log.append("Status: %s." % b.status.replace("_", " "))
-            if "assignee_id" in b.model_fields_set:
-                if not allt:
-                    raise HTTPException(status_code=403, detail="Only support managers can assign tickets.")
-                if b.assignee_id:
-                    a = emp_row(conn, b.assignee_id)
-                    log.append("Assigned to %s." % (a["name"] or a["username"]))
-                sets.append("assignee_id=?")
+            if "assignee_id" in b.model_fields_set and (b.assignee_id or None) != r["assignee_id"]:
+                if not (allt or r["assignee_id"] == e["id"]):
+                    raise HTTPException(status_code=403, detail="Only support managers or the person working on it can transfer a ticket.")
+                if r["assignee_id"] and not e.get("is_owner") and len(b.reason.strip()) < 5:
+                    raise HTTPException(status_code=422, detail="Write the reason for the transfer.")
+                a = emp_row(conn, b.assignee_id) if b.assignee_id else None
+                old = emp_row(conn, r["assignee_id"]) if r["assignee_id"] else None
+                if old:
+                    log.append("Transferred from %s to %s.%s" % (name_of(old), name_of(a) or "nobody",
+                                                                 (" Reason: " + b.reason.strip()) if b.reason.strip() else ""))
+                    sets.append("transfers=transfers+1")
+                else:
+                    log.append("Assigned to %s." % name_of(a))
+                sets += ["assignee_id=?", "seen_at=NULL"]
                 args.append(b.assignee_id or None)
+            edits = [k for k in ("subject", "details", "customer", "contact", "category") if getattr(b, k) is not None]
+            if edits:
+                if not (allt or r["created_by_id"] == e["id"]):
+                    raise HTTPException(status_code=403, detail="Only support managers or the person who raised it can edit it.")
+                for k in edits:
+                    v = getattr(b, k).strip()
+                    if k == "subject" and len(v) < 3:
+                        raise HTTPException(status_code=422, detail="Subject is too short.")
+                    sets.append(k + "=?")
+                    args.append(v)
+                log.append("Edited: %s." % ", ".join(edits))
             if b.priority is not None:
                 if b.priority not in PRIORITY:
                     raise HTTPException(status_code=422, detail="Unknown priority.")
@@ -1590,11 +1723,23 @@ def register(app, db, get_session, audit, data_dir):
                 conn.execute("INSERT INTO hr_ticket_notes (ticket_id, by_id, by_name, text, internal, at) VALUES (?,?,?,?,?,?)",
                              (tid, e["id"], e["name"] or e["username"], text, int(b.internal), _iso()))
             conn.commit()
-        if "assignee_id" in b.model_fields_set and b.assignee_id and b.assignee_id != e["id"]:
+        if "assignee_id" in b.model_fields_set and b.assignee_id and b.assignee_id != e["id"] and b.assignee_id != r["assignee_id"]:
             notify_to(b.assignee_id, "Ticket %s assigned to you" % r["number"], r["subject"], "#tickets")
+            mail_to(b.assignee_id, "Ticket %s assigned to you" % r["number"], "%s\n\n%s" % (r["subject"], text))
         elif r["created_by_id"] and r["created_by_id"] != e["id"] and b.status:
             notify_to(r["created_by_id"], "Ticket %s: %s" % (r["number"], b.status.replace("_", " ")), r["subject"], "#tickets")
-        audit(e["username"], "ticket.update", "%s %s" % (r["number"], text[:100]))
+        audit(e["username"], "ticket.close" if b.status in ("resolved", "closed") else
+              ("ticket.transfer" if "Transferred" in text else "ticket.update"), "%s %s" % (r["number"], text[:200]))
+        return {"ok": True}
+
+    @app.post("/api/hrms/tickets/{tid}/unflag")
+    def unflag_ticket(tid: int, request: Request):
+        e = me(request)
+        if not e.get("is_owner"):
+            raise HTTPException(status_code=403, detail="Only the owner can remove a flag.")
+        with closing(db()) as conn:
+            conn.execute("UPDATE hr_tickets SET flag_cleared=1 WHERE id=?", (tid,))
+            conn.commit()
         return {"ok": True}
 
     @app.delete("/api/hrms/tickets/{tid}")
@@ -1750,7 +1895,9 @@ def register(app, db, get_session, audit, data_dir):
                 docs_n = conn.execute("SELECT COUNT(*) FROM hr_docs WHERE employee_id=?", (x["id"],)).fetchone()[0]
                 out.append({**dict(x), "profile": {k: p[k] for k in p.keys() if k != "onboarding"} if p else {},
                             "onboarding_done": sum(1 for s in ONBOARD_STEPS if ob.get(s)), "docs": docs_n})
-        return {"items": out, "steps": ONBOARD_STEPS, "doc_types": DOC_TYPES}
+            S = settings(conn)
+        return {"items": out, "steps": ONBOARD_STEPS, "doc_types": DOC_TYPES,
+                "code_format": S.get("emp_code_format"), "code_next": S.get("emp_code_next")}
 
     @app.get("/api/hrms/profile")
     def profile(request: Request, employee_id: int = 0):

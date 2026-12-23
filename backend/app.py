@@ -73,9 +73,29 @@ PHONE_RE = re.compile(r"^[+0-9][0-9\s-]{7,15}$")
 app = FastAPI(title="Agile Tech Expert API", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+def _short_agent(ua):
+    """'Chrome 131 on Windows' style summary of a User-Agent."""
+    import re as _re
+    os_ = next((n for k, n in (("Windows", "Windows"), ("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"),
+                               ("Mac OS", "Mac"), ("Linux", "Linux")) if k in ua), "")
+    br = ""
+    for pat, n in ((r"Edg/(\d+)", "Edge"), (r"OPR/(\d+)", "Opera"), (r"Chrome/(\d+)", "Chrome"), (r"Firefox/(\d+)", "Firefox"),
+                   (r"Version/(\d+).*Safari", "Safari")):
+        m = _re.search(pat, ua)
+        if m:
+            br = "%s %s" % (n, m.group(1))
+            break
+    return (br + (" on " + os_ if os_ else "")).strip()[:60] or ua[:60]
+
+
 @app.middleware("http")
 async def _mark_background(request: Request, call_next):
     _background.set(request.headers.get("x-background") == "1")
+    import access
+    ua = request.headers.get("user-agent", "")
+    access.REQ.set({"ip": (request.headers.get("cf-connecting-ip") or request.headers.get("x-real-ip")
+                           or (request.client.host if request.client else ""))[:64],
+                    "device": (request.headers.get("x-device") or "")[:40], "agent": _short_agent(ua)})
     return await call_next(request)
 
 _lead_hits = defaultdict(deque)

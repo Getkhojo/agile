@@ -11,8 +11,13 @@ that manager; people with approvals.all can approve for anyone (management).
 
 employees.role stays 'admin' or 'staff' (older modules and the admin lock use it).
 """
+import contextvars
 import json
+import os
 from contextlib import closing
+
+# Who is making the current request (set by a middleware in app.py): used by the activity log.
+REQ = contextvars.ContextVar("ate_req", default={})
 
 # key: (group, what it allows). Order = order on screen.
 PERMS = {
@@ -53,7 +58,7 @@ LEGACY = {
 def init(db):
     with closing(db()) as conn:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(employees)")]
-        for col in ("perms TEXT", "role_id INTEGER", "designation TEXT", "reports_to INTEGER", "rights_v2 INTEGER"):
+        for col in ("perms TEXT", "role_id INTEGER", "designation TEXT", "reports_to INTEGER", "rights_v2 INTEGER", "is_owner INTEGER"):
             if col.split()[0] not in cols:
                 conn.execute("ALTER TABLE employees ADD COLUMN " + col)
         has_roles = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_roles'").fetchone()
@@ -69,7 +74,19 @@ def init(db):
             role = "admin" if e["role"] == "admin" else "staff"
             conn.execute("UPDATE employees SET perms=?, role=?, role_id=NULL, rights_v2=1 WHERE id=?",
                          (json.dumps([p for p in PERMS if p in own]), role, e["id"]))
+        # The owner: the one admin nobody else can change. ATE_OWNER_USERNAME, else the first admin ever made.
+        if not conn.execute("SELECT 1 FROM employees WHERE is_owner=1").fetchone():
+            want = (os.environ.get("ATE_OWNER_USERNAME") or "").strip().lower()
+            r = conn.execute("SELECT id FROM employees WHERE role='admin' AND lower(username)=?", (want,)).fetchone() if want else None
+            r = r or conn.execute("SELECT id FROM employees WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+            if r:
+                conn.execute("UPDATE employees SET is_owner=1 WHERE id=?", (r[0],))
         conn.commit()
+
+
+def owner_username(conn):
+    r = conn.execute("SELECT username FROM employees WHERE is_owner=1").fetchone()
+    return r[0] if r else ""
 
 
 def _list(raw, legacy_ok=False):
@@ -96,8 +113,8 @@ def employee(db, get_session, request):
     if not s or s["user_type"] != "employee":
         return None
     with closing(db()) as conn:
-        r = conn.execute("""SELECT e.id,e.username,e.name,e.role,e.active,e.perms,e.designation,e.reports_to
-                            FROM employees e WHERE e.id=?""", (s["user_id"],)).fetchone()
+        r = conn.execute("""SELECT e.id,e.username,e.name,e.role,e.active,e.perms,e.designation,e.reports_to,
+                            COALESCE(e.is_owner,0) AS is_owner FROM employees e WHERE e.id=?""", (s["user_id"],)).fetchone()
         if not r or not r["active"]:
             return None
         e = dict(r)

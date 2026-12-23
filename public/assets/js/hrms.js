@@ -15,11 +15,11 @@
   function fmtNum(n) { return Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
   function name(x) { return x ? (x.name || x.username || "") : ""; }
   function put(path, file) {
-    return fetch(K.api + path, { method: "PUT", credentials: "include", headers: { "Content-Type": "application/octet-stream" }, body: file })
+    return fetch(K.api + path, { method: "PUT", credentials: "include", headers: { "Content-Type": "application/octet-stream", "X-Device": window.ATE_DEVICE ? window.ATE_DEVICE() : "" }, body: file })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.detail || "Upload failed (" + r.status + ")."); return d; }); });
   }
   function postRaw(path, text) {
-    return fetch(K.api + path, { method: "POST", credentials: "include", headers: { "Content-Type": "text/csv" }, body: text })
+    return fetch(K.api + path, { method: "POST", credentials: "include", headers: { "Content-Type": "text/csv", "X-Device": window.ATE_DEVICE ? window.ATE_DEVICE() : "" }, body: text })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.detail || "Failed (" + r.status + ")."); return d; }); });
   }
   function modal(html, wide) {
@@ -28,6 +28,11 @@
     m.innerHTML = '<div class="cdrawer-in">' + html + "</div>";
     document.body.appendChild(m);
     m.addEventListener("click", function (e) { if (e.target === m || e.target.hasAttribute("data-close")) m.remove(); });
+    // close with Escape or when the page changes
+    function gone() { m.remove(); window.removeEventListener("hashchange", gone); document.removeEventListener("keydown", esc1); }
+    function esc1(e) { if (e.key === "Escape" && document.body.contains(m) && m === document.querySelector(".amodal:last-of-type")) gone(); }
+    window.addEventListener("hashchange", gone);
+    document.addEventListener("keydown", esc1);
     return m;
   }
   function top(title, sub, right) {
@@ -485,83 +490,148 @@
     };
   }
 
+  // ================================================================ shared: duration colours, flags, tracker
+  function dur(h) {
+    h = Number(h || 0);
+    if (h < 1) return Math.max(1, Math.round(h * 60)) + "m";
+    if (h < 48) return Math.floor(h) + "h " + Math.round((h % 1) * 60) + "m";
+    return Math.floor(h / 24) + "d " + Math.floor(h % 24) + "h";
+  }
+  function slaClass(h) { return h < 4 ? "g" : h < 8 ? "o" : h < 12 ? "b" : "r"; }
+  function slaTag(x, done) {
+    return '<span class="sla ' + slaClass(x.hours) + '" title="' + (done ? "Took " : "Open for ") + dur(x.hours) + '">' + (done ? "" : "⏱ ") + dur(x.hours) + "</span>" +
+      (x.flagged ? ' <span class="flag" title="Over 12 hours">🚩</span>' : "");
+  }
+  function tracker(items, closedStates, kind) {
+    var c = { total: items.length, notseen: 0, flagged: 0, g: 0, o: 0, b: 0, r: 0 };
+    var by = {};
+    items.forEach(function (x) {
+      by[x.status] = (by[x.status] || 0) + 1;
+      var done = closedStates.indexOf(x.status) >= 0;
+      if (!done && x.assignee_id && !x.seen_at) c.notseen++;
+      if (x.flagged) c.flagged++;
+      c[slaClass(x.hours)]++;
+    });
+    var order = kind === "ticket" ? [["open", "Open"], ["in_progress", "Being worked on"], ["waiting", "Waiting for customer"], ["resolved", "Resolved"], ["closed", "Closed"]]
+      : [["open", "Open"], ["in_progress", "In progress"], ["done", "Done"], ["cancelled", "Cancelled"]];
+    return '<div class="kpis trk">' + order.map(function (o) { return K.kpi(o[1], by[o[0]] || 0); }).join("") +
+      K.kpi("Not opened yet", c.notseen, "assigned but the person has not looked at it", c.notseen ? "warn" : "") +
+      K.kpi("Flagged", c.flagged, "over 12 hours", c.flagged ? "warn" : "") + "</div>" +
+      '<div class="slabar"><span class="sla g">Under 4 h: ' + c.g + '</span><span class="sla o">4–8 h: ' + c.o + '</span><span class="sla b">8–12 h: ' + c.b +
+      '</span><span class="sla r">Over 12 h: ' + c.r + '</span><span class="muted2">Time is from creation until done/closed, or until now if still open.</span></div>';
+  }
+  function seenTag(x, closed) {
+    if (closed || !x.assignee_id) return "";
+    return x.seen_at ? '<span class="muted2" title="Opened ' + K.esc(K.when(x.seen_at)) + '">👁 seen</span>' : pill("not opened", "warn");
+  }
+  function peopleOpts(list, sel, blank) {
+    return (blank ? '<option value="">' + K.esc(blank) + "</option>" : "") + list.map(function (x) { return opt(x.id, name(x), x.id === sel); }).join("");
+  }
+
   // ================================================================ Tasks
   function tasks(sub) {
-    var scope = ["mine", "given", "team", "all"].indexOf(sub) >= 0 ? sub : "mine";
+    var scope = ["mine", "given", "team", "all", "tracker"].indexOf(sub) >= 0 ? sub : "mine";
     K.loading();
-    K.get("/hrms/tasks?scope=" + scope).then(function (d) {
-      var canAll = isAdmin() || has("tasks.manage");
+    var canAll = isAdmin() || has("tasks.manage");
+    var q = scope === "tracker" ? (canAll ? "all" : "team") : scope;
+    K.get("/hrms/tasks?scope=" + q).then(function (d) {
       var people = canAll ? d.everyone : [{ id: K.me.id, name: "Myself" }].concat(d.team);
-      var tabs = [["mine", "My tasks"], ["given", "Given by me"]].concat(d.team.length ? [["team", "My team"]] : []).concat(canAll ? [["all", "All tasks"]] : []);
-      var h = top("Tasks", "Your work list. " + (d.team.length || canAll ? "Give tasks to " + (canAll ? "anyone" : "people who report to you") + "; they see them here and get a notification." : "Mark a task done when you finish it."));
+      var tabs = [["mine", "My tasks"], ["given", "Given by me"]].concat(d.team.length ? [["team", "My team"]] : []).concat(canAll ? [["all", "All tasks"]] : [])
+        .concat(canAll || d.team.length ? [["tracker", "Tracker"]] : []);
+      var h = top("Tasks", "Your work list. " + (d.team.length || canAll ? "Give tasks to " + (canAll ? "anyone" : "your team") + ", transfer them with a reason, and follow them on the Tracker." : "Mark a task done when you finish it."));
       h += '<div class="seg">' + tabs.map(function (t) { return '<a href="#mytasks/' + t[0] + '" aria-selected="' + (t[0] === scope) + '">' + t[1] + "</a>"; }).join("") + "</div>";
-      h += '<details class="card addcard"><summary><b>+ New task</b></summary><form class="frm" id="tkf"><label class="wide">Task<input name="title" required maxlength="200" placeholder="What needs to be done"></label>' +
+      if (scope === "tracker") h += tracker(d.items, ["done", "cancelled"], "task");
+      else h += '<details class="card addcard"><summary><b>+ New task</b></summary><form class="frm" id="tkf"><label class="wide">Task<input name="title" required maxlength="200" placeholder="What needs to be done"></label>' +
         '<label>For<select name="assignee_id">' + people.map(function (x) { return opt(x.id, x.id === K.me.id ? "Myself" : name(x), x.id === K.me.id); }).join("") + "</select></label>" +
         '<label>Due date<input name="due" type="date"></label><label>Priority<select name="priority">' + ["low", "normal", "high", "urgent"].map(function (p) { return opt(p, lbl(p), p === "normal"); }).join("") + "</select></label>" +
         '<label class="wide">Details<textarea name="details" rows="3" maxlength="4000"></textarea></label><button class="abtn" type="submit">Add task</button></form><p class="msg" id="tkm"></p></details>';
-      h += '<div class="tblw"><table class="tbl" id="tkt"><thead><tr><th>Task</th><th>For</th><th>From</th><th>Due</th><th>Priority</th><th>Status</th></tr></thead><tbody>';
-      if (!d.items.length) h += '<tr><td colspan="6" class="empty">No tasks here.</td></tr>';
+      h += '<div class="tblw"><table class="tbl" id="tkt"><thead><tr><th>Task</th><th>For</th><th>From</th><th>Due</th><th>Priority</th><th>Status</th><th>Time</th></tr></thead><tbody>';
+      if (!d.items.length) h += '<tr><td colspan="7" class="empty">No tasks here.</td></tr>';
       var today = ymd();
       d.items.forEach(function (t) {
-        var late = t.due && t.due < today && (t.status === "open" || t.status === "in_progress");
-        h += '<tr class="click" data-t="' + t.id + '"><td><b>' + K.esc(t.title) + "</b></td><td>" + K.esc(t.assignee) + "</td><td>" + K.esc(t.creator) + "</td><td class=\"nowrap\">" + (t.due ? dmy(t.due) + (late ? " " + pill("late", "bad") : "") : "—") +
-          "</td><td>" + pill(lbl(t.priority), PRI[t.priority]) + "</td><td>" + pill(lbl(t.status), TST[t.status]) + "</td></tr>";
+        var done = t.status === "done" || t.status === "cancelled";
+        var late = t.due && t.due < today && !done;
+        h += '<tr class="click' + (t.flagged ? " flagrow" : "") + '" data-t="' + t.id + '"><td><b>' + K.esc(t.title) + "</b>" + (t.transfers ? ' <span class="muted2">↪ ' + t.transfers + "×</span>" : "") +
+          "</td><td>" + K.esc(t.assignee) + "<br>" + seenTag(t, done) + "</td><td>" + K.esc(t.creator) + '</td><td class="nowrap">' + (t.due ? dmy(t.due) + (late ? " " + pill("late", "bad") : "") : "—") +
+          "</td><td>" + pill(lbl(t.priority), PRI[t.priority]) + "</td><td>" + pill(lbl(t.status), TST[t.status]) + '</td><td class="nowrap">' + slaTag(t, done) + "</td></tr>";
       });
       K.main.innerHTML = h + "</tbody></table></div>";
-      $("tkf").onsubmit = function (e) {
+      if ($("tkf")) $("tkf").onsubmit = function (e) {
         e.preventDefault();
         var f = this;
         K.call("POST", "/hrms/tasks", { title: f.title.value, details: f.details.value, assignee_id: Number(f.assignee_id.value), due: f.due.value, priority: f.priority.value })
           .then(function () { tasks(scope); }).catch(function (er) { K.say($("tkm"), false, er.message); });
       };
-      $("tkt").onclick = function (e) { var tr = e.target.closest("tr[data-t]"); if (tr) taskOpen(Number(tr.getAttribute("data-t")), function () { tasks(scope); }); };
+      $("tkt").onclick = function (e) { var tr = e.target.closest("tr[data-t]"); if (tr) taskOpen(Number(tr.getAttribute("data-t")), function () { tasks(scope); }, people); };
     }).catch(K.fail);
   }
-  function taskOpen(id, after) {
+  function taskOpen(id, after, people) {
     K.get("/hrms/tasks/" + id).then(function (d) {
-      var t = d.task, mine = t.assignee_id === K.me.id, boss = t.created_by_id === K.me.id || isAdmin() || has("tasks.manage");
-      var m = modal('<div class="cdrawer-top"><div><b style="font-size:17px">' + K.esc(t.title) + '</b><br><span class="muted2">For ' + K.esc(t.assignee) + " · from " + K.esc(t.creator) + (t.due ? " · due " + dmy(t.due) : "") + "</span></div>" +
-        '<button class="abtn g" data-close type="button">Close</button></div>' + (t.details ? '<div class="card"><div class="assign">' + K.esc(t.details) + "</div></div>" : "") +
-        '<div class="bar">' + pill(lbl(t.status), TST[t.status]) + pill(lbl(t.priority), PRI[t.priority]) + "</div>" +
-        '<div class="chatlog">' + d.notes.map(function (n) { return '<div class="bub agile">' + K.esc(n.text) + "<small>" + K.esc(n.by_name) + " · " + K.when(n.at) + "</small></div>"; }).join("") + "</div>" +
-        '<textarea id="tcm" rows="2" placeholder="Add an update or comment" style="width:100%;font:inherit;padding:8px 10px;border:1px solid #cfe1df;border-radius:9px"></textarea>' +
+      var t = d.task, boss = t.created_by_id === K.me.id || isAdmin() || has("tasks.manage") || (people || []).some(function (p) { return p.id === t.assignee_id && p.id !== K.me.id; });
+      var owner = !!(K.hr && K.hr.is_owner), done = t.status === "done" || t.status === "cancelled";
+      people = people || [];
+      var m = modal('<div class="cdrawer-top"><div><b style="font-size:17px">' + K.esc(t.title) + '</b><br><span class="muted2">For ' + K.esc(t.assignee) + " · from " + K.esc(t.creator) + (t.due ? " · due " + dmy(t.due) : "") +
+        (t.transfers ? " · transferred " + t.transfers + "×" : "") + "</span></div>" + '<button class="abtn g" data-close type="button">Close</button></div>' + (t.details ? '<div class="card"><div class="assign">' + K.esc(t.details) + "</div></div>" : "") +
+        '<div class="bar">' + pill(lbl(t.status), TST[t.status]) + pill(lbl(t.priority), PRI[t.priority]) + slaTag(t, done) + seenTag(t, done) +
+        (t.flagged && owner ? '<button class="abtn g sm" type="button" data-unflag>Remove flag</button>' : "") + "</div>" +
+        (boss ? '<details class="card more"><summary>Edit or transfer</summary><form class="frm" id="tef"><label class="wide">Task<input name="title" value="' + K.esc(t.title) + '"></label>' +
+          '<label>Due date<input name="due" type="date" value="' + K.esc(t.due || "") + '"></label><label>Priority<select name="priority">' + ["low", "normal", "high", "urgent"].map(function (p) { return opt(p, lbl(p), p === t.priority); }).join("") + "</select></label>" +
+          '<label class="wide">Details<textarea name="details" rows="3">' + K.esc(t.details || "") + "</textarea></label>" +
+          (people.length ? '<label>Transfer to<select name="assignee_id">' + peopleOpts(people.filter(function (p) { return p.id !== t.assignee_id; }), null, "Keep with " + t.assignee) + "</select></label>" +
+            '<label class="wide">Reason for the transfer' + (owner ? " (optional for you)" : " (required)") + '<input name="reason" maxlength="500" placeholder="e.g. on leave this week, needs billing access"></label>' : "") +
+          '</form><div class="bar end"><button class="abtn" type="button" id="tesv">Save changes</button></div></details>' : "") +
+        '<div class="chatlog">' + d.notes.map(function (n) { return '<div class="bub ' + (/^Transferred/.test(n.text) ? "you" : "agile") + '">' + K.esc(n.text) + "<small>" + K.esc(n.by_name) + " · " + K.when(n.at) + "</small></div>"; }).join("") + "</div>" +
+        '<textarea id="tcm" rows="2" placeholder="Add an update or comment" class="tarea"></textarea>' +
         '<div class="bar end" style="margin-top:8px">' + (boss ? '<button class="abtn r sm" type="button" data-del>Delete</button>' : "") + (boss && t.status !== "cancelled" ? '<button class="abtn g sm" type="button" data-st="cancelled">Cancel task</button>' : "") +
         '<button class="abtn g sm" type="button" data-st="">Add comment</button>' + (t.status !== "in_progress" && t.status !== "done" ? '<button class="abtn g sm" type="button" data-st="in_progress">Start</button>' : "") +
-        (t.status !== "done" ? '<button class="abtn sm" type="button" data-st="done">Mark done</button>' : '<button class="abtn g sm" type="button" data-st="open">Reopen</button>') + '</div><p class="msg" id="tom"></p>');
+        (t.status !== "done" ? '<button class="abtn sm" type="button" data-st="done">Mark done</button>' : '<button class="abtn g sm" type="button" data-st="open">Reopen</button>') + '</div><p class="msg" id="tom"></p>', true);
+      function reopen() { m.remove(); after(); taskOpen(id, after, people); }
+      if (m.querySelector("#tesv")) m.querySelector("#tesv").onclick = function () {
+        var f = m.querySelector("#tef"), b = { title: f.title.value, details: f.details.value, due: f.due.value || null, priority: f.priority.value };
+        if (!b.due) delete b.due;
+        if (f.assignee_id && f.assignee_id.value) { b.assignee_id = Number(f.assignee_id.value); b.reason = f.reason.value; }
+        K.call("PATCH", "/hrms/tasks/" + id, b).then(reopen).catch(function (er) { K.say(m.querySelector("#tom"), false, er.message); });
+      };
       m.addEventListener("click", function (e) {
+        if (e.target.hasAttribute("data-unflag")) { K.call("POST", "/hrms/tasks/" + id + "/unflag").then(reopen); return; }
         if (e.target.hasAttribute("data-del")) { if (confirm("Delete this task?")) K.call("DELETE", "/hrms/tasks/" + id).then(function () { m.remove(); after(); }); return; }
         var st = e.target.getAttribute("data-st"); if (st === null) return;
         var body = { comment: m.querySelector("#tcm").value };
         if (st) body.status = st;
         if (!st && !body.comment.trim()) { K.say(m.querySelector("#tom"), false, "Write a comment first."); return; }
-        K.call("PATCH", "/hrms/tasks/" + id, body).then(function () { m.remove(); after(); taskOpen(id, after); }).catch(function (er) { K.say(m.querySelector("#tom"), false, er.message); });
+        K.call("PATCH", "/hrms/tasks/" + id, body).then(reopen).catch(function (er) { K.say(m.querySelector("#tom"), false, er.message); });
       });
-      void mine;
     }).catch(function (e) { alert(e.message); });
   }
 
   // ================================================================ Tickets
   function tickets(sub) {
-    var scope = ["mine", "raised", "queue", "all"].indexOf(sub) >= 0 ? sub : "mine";
+    var scope = ["mine", "raised", "queue", "all", "tracker"].indexOf(sub) >= 0 ? sub : "mine";
     K.loading();
-    K.get("/hrms/tickets?scope=" + scope + "&status=" + (scope === "all" ? "" : "")).then(function (d) {
-      var tabs = [["mine", "Assigned to me"], ["raised", "Raised by me"]].concat(d.manage ? [["queue", "Not assigned (" + (d.counts.queue || 0) + ")"], ["all", "All tickets"]] : []);
-      var h = top("Support tickets", "Customer and internal issues. Work on the tickets assigned to you and close them with the fix." + (d.manage ? " You can assign tickets to people." : ""));
+    var q = scope === "tracker" ? "all" : scope;
+    K.get("/hrms/tickets?scope=" + q).then(function (d) {
+      if (scope === "tracker" && !d.manage) { location.hash = "tickets/mine"; return; }
+      var tabs = [["mine", "Assigned to me"], ["raised", "Raised by me"]].concat(d.manage ? [["queue", "Not assigned (" + (d.counts.queue || 0) + ")"], ["all", "All tickets"], ["tracker", "Tracker"]] : []);
+      var h = top("Support tickets", "Customer and internal issues. Work on the tickets assigned to you and close them with the fix. A ticket can be transferred with a reason.");
       h += '<div class="seg">' + tabs.map(function (t) { return '<a href="#tickets/' + t[0] + '" aria-selected="' + (t[0] === scope) + '">' + K.esc(t[1]) + "</a>"; }).join("") + "</div>";
-      h += '<details class="card addcard"><summary><b>+ New ticket</b></summary><form class="frm" id="nkf"><label class="wide">Subject<input name="subject" required maxlength="200" placeholder="e.g. IVR not answering for XYZ Finance"></label>' +
+      if (scope === "tracker") h += tracker(d.items, ["resolved", "closed"], "ticket");
+      else h += '<details class="card addcard"><summary><b>+ New ticket</b></summary><form class="frm" id="nkf"><label class="wide">Subject<input name="subject" required maxlength="200" placeholder="e.g. IVR not answering for XYZ Finance"></label>' +
         '<label>Customer<input name="customer" maxlength="160"></label><label>Contact (phone / email)<input name="contact" maxlength="160"></label>' +
-        '<label>Category<select name="category">' + ["IVR", "Dialer / webco", "OBD / voice broadcast", "SMS / WhatsApp", "Website", "Billing", "Internal IT", "Other"].map(function (c) { return opt(c, c, false); }).join("") + "</select></label>" +
+        '<label>Category<select name="category">' + CATS.map(function (c) { return opt(c, c, false); }).join("") + "</select></label>" +
         '<label>Priority<select name="priority">' + ["low", "normal", "high", "urgent"].map(function (p) { return opt(p, lbl(p), p === "normal"); }).join("") + "</select></label>" +
-        (d.manage ? '<label>Assign to<select name="assignee_id"><option value="">Not yet</option>' + d.people.map(function (x) { return opt(x.id, name(x), false); }).join("") + "</select></label>" : "") +
+        (d.manage ? '<label>Assign to<select name="assignee_id">' + peopleOpts(d.people, null, "Not yet") + "</select></label>" : "") +
         '<label class="wide">Details<textarea name="details" rows="4" maxlength="6000"></textarea></label><button class="abtn" type="submit">Create ticket</button></form><p class="msg" id="nkm"></p></details>';
-      h += '<div class="tblw"><table class="tbl" id="tkl"><thead><tr><th>Ticket</th><th>Subject</th><th>Customer</th><th>Assigned to</th><th>Priority</th><th>Status</th><th>Updated</th></tr></thead><tbody>';
+      h += '<div class="tblw"><table class="tbl" id="tkl"><thead><tr><th>Ticket</th><th>Subject</th><th>Customer</th><th>Assigned to</th><th>Priority</th><th>Status</th><th>Time</th></tr></thead><tbody>';
       if (!d.items.length) h += '<tr><td colspan="7" class="empty">No tickets here.</td></tr>';
       d.items.forEach(function (t) {
-        h += '<tr class="click" data-k="' + t.id + '"><td class="nowrap"><b>' + K.esc(t.number) + "</b></td><td>" + K.esc(t.subject) + (t.category ? '<br><span class="muted2">' + K.esc(t.category) + "</span>" : "") + "</td><td>" + K.esc(t.customer || "") +
-          "</td><td>" + (t.assignee ? K.esc(t.assignee || t.assignee_username) : '<span class="muted2">—</span>') + "</td><td>" + pill(lbl(t.priority), PRI[t.priority]) + "</td><td>" + pill(lbl(t.status), TST[t.status]) + '</td><td class="nowrap">' + K.when(t.updated_at) + "</td></tr>";
+        var done = t.status === "resolved" || t.status === "closed";
+        h += '<tr class="click' + (t.flagged ? " flagrow" : "") + '" data-k="' + t.id + '"><td class="nowrap"><b>' + K.esc(t.number) + "</b>" + (t.transfers ? '<br><span class="muted2">↪ ' + t.transfers + "×</span>" : "") +
+          "</td><td>" + K.esc(t.subject) + (t.category ? '<br><span class="muted2">' + K.esc(t.category) + "</span>" : "") + "</td><td>" + K.esc(t.customer || "") +
+          "</td><td>" + (t.assignee ? K.esc(t.assignee || t.assignee_username) + "<br>" + seenTag(t, done) : '<span class="muted2">—</span>') + "</td><td>" + pill(lbl(t.priority), PRI[t.priority]) + "</td><td>" + pill(lbl(t.status), TST[t.status]) +
+          '</td><td class="nowrap">' + slaTag(t, done) + "</td></tr>";
       });
       K.main.innerHTML = h + "</tbody></table></div>";
-      $("nkf").onsubmit = function (e) {
+      if ($("nkf")) $("nkf").onsubmit = function (e) {
         e.preventDefault();
         var f = this, b = { subject: f.subject.value, customer: f.customer.value, contact: f.contact.value, category: f.category.value, priority: f.priority.value, details: f.details.value };
         if (f.assignee_id && f.assignee_id.value) b.assignee_id = Number(f.assignee_id.value);
@@ -570,27 +640,42 @@
       $("tkl").onclick = function (e) { var tr = e.target.closest("tr[data-k]"); if (tr) ticketOpen(Number(tr.getAttribute("data-k")), d, function () { tickets(scope); }); };
     }).catch(K.fail);
   }
+  var CATS = ["IVR", "Dialer / webco", "OBD / voice broadcast", "SMS / WhatsApp", "Website", "Billing", "Internal IT", "Other"];
   function ticketOpen(id, list, after) {
     K.get("/hrms/tickets/" + id).then(function (d) {
-      var t = d.ticket, man = list.manage;
+      var t = d.ticket, man = list.manage, done = t.status === "resolved" || t.status === "closed";
       var m = modal('<div class="cdrawer-top"><div><b style="font-size:17px">' + K.esc(t.number) + " · " + K.esc(t.subject) + '</b><br><span class="muted2">' + K.esc(t.customer || "") + (t.contact ? " · " + K.esc(t.contact) : "") +
-        " · raised by " + K.esc(t.creator || "") + " · " + K.when(t.created_at) + '</span></div><button class="abtn g" data-close type="button">Close</button></div>' +
+        " · raised by " + K.esc(t.creator || "") + " · " + K.when(t.created_at) + (t.transfers ? " · transferred " + t.transfers + "×" : "") + '</span></div><button class="abtn g" data-close type="button">Close</button></div>' +
         (t.details ? '<div class="card"><div class="assign">' + K.esc(t.details) + "</div></div>" : "") +
-        '<div class="bar">' + pill(lbl(t.status), TST[t.status]) + pill(lbl(t.priority), PRI[t.priority]) + (t.assignee ? pill("Assigned: " + t.assignee) : pill("Not assigned", "warn")) +
-        (man ? '<select id="kas"><option value="">Assign to…</option>' + list.people.map(function (x) { return opt(x.id, name(x), x.id === t.assignee_id); }).join("") + '</select><select id="kpr">' + ["low", "normal", "high", "urgent"].map(function (p) { return opt(p, lbl(p), p === t.priority); }).join("") + "</select>" : "") + "</div>" +
-        '<div class="chatlog">' + d.notes.map(function (n) { return '<div class="bub ' + (n.internal ? "you" : "agile") + '">' + K.esc(n.text) + "<small>" + K.esc(n.by_name) + " · " + K.when(n.at) + (n.internal ? " · internal" : "") + "</small></div>"; }).join("") + "</div>" +
-        '<textarea id="kcm" rows="3" placeholder="Update, reply or the fix" style="width:100%;font:inherit;padding:8px 10px;border:1px solid #cfe1df;border-radius:9px"></textarea>' +
+        '<div class="bar">' + pill(lbl(t.status), TST[t.status]) + pill(lbl(t.priority), PRI[t.priority]) + (t.assignee ? pill("Assigned: " + t.assignee) : pill("Not assigned", "warn")) + slaTag(t, done) + seenTag(t, done) +
+        (t.flagged && d.owner ? '<button class="abtn g sm" type="button" data-unflag>Remove flag</button>' : "") +
+        (man ? '<select id="kpr">' + ["low", "normal", "high", "urgent"].map(function (p) { return opt(p, lbl(p), p === t.priority); }).join("") + "</select>" : "") + "</div>" +
+        (d.can_transfer ? '<details class="card more"' + (!t.assignee_id && man ? " open" : "") + "><summary>" + (t.assignee_id ? "Transfer this ticket" : "Assign this ticket") + '</summary><form class="frm" id="ktf"><label>' + (t.assignee_id ? "Transfer to" : "Assign to") +
+          '<select name="assignee_id">' + peopleOpts(list.people.filter(function (p) { return p.id !== t.assignee_id; }), null, "Choose…") + "</select></label>" +
+          (t.assignee_id ? '<label class="wide">Reason' + (d.owner ? " (optional for you)" : " (required)") + '<input name="reason" maxlength="500" placeholder="e.g. needs a SIP engineer"></label>' : "") +
+          '</form><div class="bar end"><button class="abtn" type="button" id="ktsv">' + (t.assignee_id ? "Transfer" : "Assign") + "</button></div></details>" : "") +
+        (d.can_edit ? '<details class="card more"><summary>Edit ticket</summary><form class="frm" id="kef"><label class="wide">Subject<input name="subject" value="' + K.esc(t.subject) + '"></label>' +
+          '<label>Customer<input name="customer" value="' + K.esc(t.customer || "") + '"></label><label>Contact<input name="contact" value="' + K.esc(t.contact || "") + '"></label>' +
+          '<label>Category<select name="category">' + CATS.map(function (c) { return opt(c, c, c === t.category); }).join("") + '</select></label><label class="wide">Details<textarea name="details" rows="3">' + K.esc(t.details || "") + "</textarea></label>" +
+          '</form><div class="bar end"><button class="abtn" type="button" id="kesv">Save</button></div></details>' : "") +
+        '<div class="chatlog">' + d.notes.map(function (n) { return '<div class="bub ' + (n.internal || /^Transferred/.test(n.text) ? "you" : "agile") + '">' + K.esc(n.text) + "<small>" + K.esc(n.by_name) + " · " + K.when(n.at) + (n.internal ? " · internal" : "") + "</small></div>"; }).join("") + "</div>" +
+        '<textarea id="kcm" rows="3" placeholder="Update, reply or the fix" class="tarea"></textarea>' +
         '<label class="chk" style="margin-top:6px"><input type="checkbox" id="kint"> Internal note (team only)</label>' +
         '<div class="bar end" style="margin-top:8px">' + (man ? '<button class="abtn r sm" type="button" data-kdel>Delete</button>' : "") + '<button class="abtn g sm" type="button" data-ks="">Add update</button>' +
-        (t.status === "open" ? '<button class="abtn g sm" type="button" data-ks="in_progress">Start work</button>' : "") + (t.status !== "waiting" && t.status !== "resolved" && t.status !== "closed" ? '<button class="abtn g sm" type="button" data-ks="waiting">Waiting for customer</button>' : "") +
-        (t.status !== "resolved" && t.status !== "closed" ? '<button class="abtn sm" type="button" data-ks="resolved">Resolved</button>' : '<button class="abtn g sm" type="button" data-ks="open">Reopen</button>') +
+        (t.status === "open" ? '<button class="abtn g sm" type="button" data-ks="in_progress">Start work</button>' : "") + (t.status !== "waiting" && !done ? '<button class="abtn g sm" type="button" data-ks="waiting">Waiting for customer</button>' : "") +
+        (!done ? '<button class="abtn sm" type="button" data-ks="resolved">Resolved</button>' : '<button class="abtn g sm" type="button" data-ks="open">Reopen</button>') +
         (t.status === "resolved" ? '<button class="abtn sm" type="button" data-ks="closed">Close ticket</button>' : "") + '</div><p class="msg" id="kom"></p>', true);
       function patch(b) { K.call("PATCH", "/hrms/tickets/" + id, b).then(function () { m.remove(); after(); ticketOpen(id, list, after); }).catch(function (er) { K.say(m.querySelector("#kom"), false, er.message); }); }
-      if (man) {
-        m.querySelector("#kas").onchange = function () { if (this.value) patch({ assignee_id: Number(this.value) }); };
-        m.querySelector("#kpr").onchange = function () { patch({ priority: this.value }); };
-      }
+      if (man) m.querySelector("#kpr").onchange = function () { patch({ priority: this.value }); };
+      if (m.querySelector("#ktsv")) m.querySelector("#ktsv").onclick = function () {
+        var f = m.querySelector("#ktf"); if (!f.assignee_id.value) { K.say(m.querySelector("#kom"), false, "Choose the person."); return; }
+        patch({ assignee_id: Number(f.assignee_id.value), reason: f.reason ? f.reason.value : "" });
+      };
+      if (m.querySelector("#kesv")) m.querySelector("#kesv").onclick = function () {
+        var f = m.querySelector("#kef"); patch({ subject: f.subject.value, customer: f.customer.value, contact: f.contact.value, category: f.category.value, details: f.details.value });
+      };
       m.addEventListener("click", function (e) {
+        if (e.target.hasAttribute("data-unflag")) { K.call("POST", "/hrms/tickets/" + id + "/unflag").then(function () { m.remove(); after(); ticketOpen(id, list, after); }); return; }
         if (e.target.hasAttribute("data-kdel")) { if (confirm("Delete this ticket?")) K.call("DELETE", "/hrms/tickets/" + id).then(function () { m.remove(); after(); }); return; }
         var st = e.target.getAttribute("data-ks"); if (st === null) return;
         var b = { comment: m.querySelector("#kcm").value, internal: m.querySelector("#kint").checked };
@@ -666,8 +751,8 @@
     var row = function (k, v) { return v ? "<div><small>" + k + "</small><b>" + K.esc(v) + "</b></div>" : ""; };
     return '<div class="idcard" id="idcard"><div class="idc-top"><span class="idc-co">' + K.esc(company || "Agile Tech Experts") + '</span><span class="idc-tag">Employee ID card</span></div>' +
       '<div class="idc-body"><div class="idc-ph">' + avatar(emp.id, p.photo, name(emp), "xl") +
-      (edit ? '<label class="idc-chg" title="Change photo"><input type="file" accept="image/jpeg,image/png,image/webp" id="phfile" hidden>📷 ' + (p.photo ? "Change photo" : "Add photo") + "</label>" : "") + "</div>" +
-      '<div class="idc-info"><h3>' + K.esc(name(emp)) + "</h3><p>" + K.esc(emp.designation || "Team member") + "</p>" +
+      (edit ? '<label class="idc-chg" title="Upload a photo"><input type="file" accept="image/jpeg,image/png,image/webp" id="phfile" class="sr-file">📷 ' + (p.photo ? "Change photo" : "Upload photo") + "</label>" : "") + "</div>" +
+      '<div class="idc-info"><h3>' + K.esc(name(emp)) + "</h3><p>" + K.esc(emp.designation || (emp.role === "admin" ? "Director" : "Team member")) + "</p>" +
       '<div class="idc-grid">' + row("Employee code", p.emp_code) + row("Department", p.department) + row("Joined", p.doj ? dmy(p.doj) : "") + row("Reports to", mgrName) +
       row("Mobile", p.phone) + row("Email", p.email) + "</div></div></div>" +
       '<div class="idc-foot">agiletechexpert.com' + (p.emp_code ? " · " + K.esc(p.emp_code) : "") + "</div></div>";
@@ -803,6 +888,10 @@
     K.loading();
     K.get("/hrms/employees").then(function (d) {
       var h = top("Employees", "Profiles, onboarding and documents. Logins and rights are on Users & rights.", isAdmin() || has("users.manage") ? '<a class="abtn g" href="#users">Users & rights</a>' : "");
+      h += '<details class="card more"><summary>Employee ID format</summary><p class="muted2">New logins get the next ID automatically; HR can change any ID in the person\'s profile. ' +
+        "Use letters, numbers, - / _ and {YYYY} (year), {YY}, {MM} (month), {NNNN} (counter with that many digits). Example: ATE{NNNN} → ATE0007, AGL-{YY}-{NNN} → AGL-26-007.</p>" +
+        '<form class="frm" id="cf"><label>Format<input name="emp_code_format" value="' + K.esc(d.code_format || "") + '"></label><label>Next number<input name="emp_code_next" type="number" min="1" value="' + K.esc(d.code_next || "1") + '"></label></form>' +
+        '<div class="bar end"><span class="muted2" id="cprev"></span><button class="abtn" type="button" id="csv">Save format</button></div><p class="msg" id="cmsg"></p></details>';
       h += '<div class="bar"><input type="search" id="eq" placeholder="Search name, code, department"></div><div class="tblw"><table class="tbl" id="et"><thead><tr><th>Employee</th><th>Code</th><th>Department</th><th>Joined</th><th>Reports to</th><th>Onboarding</th><th class="num">Docs</th></tr></thead><tbody></tbody></table></div>';
       K.main.innerHTML = h;
       function draw() {
@@ -815,6 +904,18 @@
       }
       draw();
       $("eq").oninput = draw;
+      function prev() {
+        var f = $("cf"), n = Number(f.emp_code_next.value || 1), now = new Date(), s = f.emp_code_format.value;
+        s = s.replace("{YYYY}", now.getFullYear()).replace("{YY}", String(now.getFullYear()).slice(2)).replace("{MM}", ("0" + (now.getMonth() + 1)).slice(-2));
+        s = /\{(N+)\}/.test(s) ? s.replace(/\{(N+)\}/, function (m, g) { return String(n).padStart(g.length, "0"); }) : s + n;
+        $("cprev").textContent = "Next ID will be: " + s.toUpperCase();
+      }
+      $("cf").oninput = prev; prev();
+      $("csv").onclick = function () {
+        var f = $("cf");
+        K.call("PUT", "/hrms/settings", { values: { emp_code_format: f.emp_code_format.value.trim(), emp_code_next: String(f.emp_code_next.value || 1) } })
+          .then(function () { K.say($("cmsg"), true, "Saved."); }).catch(function (er) { K.say($("cmsg"), false, er.message); });
+      };
       $("et").onclick = function (e) { var tr = e.target.closest("tr[data-e]"); if (tr) location.hash = "employees/" + tr.getAttribute("data-e"); };
     }).catch(K.fail);
   }
