@@ -75,7 +75,9 @@ def vgrad(w, h, stops):
 
 def dgrad(w, h, c0, c1):
     """Diagonal gradient (top-left c0 to bottom-right c1)."""
-    g = Image.linear_gradient("L").rotate(-45, expand=True).resize((w, h))
+    v = Image.linear_gradient("L").resize((w, h))
+    hz = Image.linear_gradient("L").transpose(Image.ROTATE_90).transpose(Image.FLIP_LEFT_RIGHT).resize((w, h))
+    g = ImageChops.add(v, hz, scale=2.0)
     return Image.composite(Image.new("RGB", (w, h), c1), Image.new("RGB", (w, h), c0), g)
 
 
@@ -215,27 +217,31 @@ def front(info, photo=None, qr_text=""):
     ft = font(38, 500)
     draw_spaced(ImageDraw.Draw(img), (tx + 4 * S, ly + 100 * S), "TECH EXPERTS", ft, (16, 118, 110), spacing=4)
 
-    # photo
-    phx0, phy0, phx1, phy1 = int(W * 0.33), int(H * 0.225), int(W * 0.87), int(H * 0.605)
+    # photo: printed into the card (no frame, no shadow); edges feathered and the bottom fades into the panel
+    phx0, phy0, phx1, phy1 = int(W * 0.33), int(H * 0.215), int(W * 0.90), int(H * 0.62)
     pw2, ph2 = phx1 - phx0, phy1 - phy0
-    shadow(img, (phx0, phy0, phx1, phy1), 18 * S, blur=26 * S, offset=(0, 14 * S), alpha=110)
+    pim = None
     if photo:
         try:
             pim = ImageOps.exif_transpose(Image.open(io.BytesIO(photo))).convert("RGB")
-            pim = ImageOps.fit(pim, (pw2, ph2), Image.LANCZOS, centering=(0.5, 0.35))
+            pim = ImageOps.fit(pim, (pw2, ph2), Image.LANCZOS, centering=(0.5, 0.3))
         except Exception:
             pim = None
-    else:
-        pim = None
     if pim is None:
-        pim = vgrad(pw2, ph2, [(0, (200, 232, 227)), (1, (120, 182, 176))])
+        pim = vgrad(pw2, ph2, [(0, (196, 226, 221)), (1, (128, 186, 180))])
         d = ImageDraw.Draw(pim)
         ini = "".join(w[0] for w in (info.get("name") or "?").split()[:2]).upper()
         fi = font(190, 700)
-        d.text(((pw2 - text_w(ini, fi)) // 2, ph2 // 2 - 120 * S), ini, font=fi, fill=(255, 255, 255))
-    frame = Image.new("RGB", (pw2 + 12 * S, ph2 + 12 * S), (255, 255, 255))
-    paste_round(img, frame, (phx0 - 6 * S, phy0 - 6 * S), 22 * S)
-    paste_round(img, pim, (phx0, phy0), 18 * S)
+        d.text(((pw2 - text_w(ini, fi)) // 2, ph2 // 2 - 140 * S), ini, font=fi, fill=(255, 255, 255))
+    # soft teal grade so the photo takes the card's colour
+    tint = vgrad(pw2, ph2, [(0, (225, 243, 240)), (0.6, (150, 205, 198)), (1, (40, 120, 114))])
+    pim = Image.blend(pim, tint, 0.07)
+    m = Image.new("L", (pw2, ph2), 0)
+    ImageDraw.Draw(m).rounded_rectangle((10 * S, 10 * S, pw2 - 10 * S, ph2 - 10 * S), 26 * S, fill=255)
+    m = soft(m, 6 * S)
+    fade = vgrad(pw2, ph2, [(0, (255, 255, 255)), (0.78, (255, 255, 255)), (1, (0, 0, 0))]).convert("L")
+    m = ImageChops.multiply(m, fade)
+    img.paste(pim, (phx0, phy0), m)
 
     # left tab: AGILE / TECH EXPERTS written upwards
     tx0, ty0, tx1, ty1 = int(W * 0.0), int(H * 0.535), int(W * 0.235), int(H * 0.875)
@@ -286,41 +292,47 @@ def front(info, photo=None, qr_text=""):
 # ------------------------------------------------------------------ back
 def back():
     img = Image.new("RGBA", (W, H), (0, 0, 0, 255))
-    img.paste(vgrad(W, H, [(0, (22, 104, 102)), (0.5, (14, 84, 84)), (1, (8, 58, 64))]), (0, 0))
-    # big faint "AI" behind everything
+    img.paste(dgrad(W, H, (22, 98, 98), (10, 66, 72)), (0, 0))
+    # big "AI" letters behind (A cut by the left edge, I on the right)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ld = ImageDraw.Draw(layer)
-    fai = font(980, 800)
-    ld.text((int(-W * 0.06), int(H * 0.10)), "AI", font=fai, fill=(110, 210, 190, 34))
+    fai = font(760, 800)
+    ld.text((int(-W * 0.16), int(H * 0.17)), "A", font=fai, fill=(80, 168, 146, 62))
+    ld.text((int(W * 0.70), int(H * 0.17)), "I", font=fai, fill=(80, 168, 146, 62))
     img.alpha_composite(layer)
-    # soft curved bands (waves)
+    # wide lighter wave bands
     waves = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     wd = ImageDraw.Draw(waves)
-    for (x0, y0, x1, y1, a, wdt) in ((-0.9, -0.35, 1.15, 0.38, 46, 150), (0.35, 0.05, 1.9, 1.0, 40, 170),
-                                     (-0.8, 0.62, 1.4, 1.65, 52, 190), (-1.1, 0.28, 0.55, 1.05, 30, 120)):
-        wd.ellipse((W * x0, H * y0, W * x1, H * y1), outline=(90, 200, 172, a), width=wdt * S)
-    img.alpha_composite(soft(waves, 10 * S))
-    # faint tree bottom-right
-    img.alpha_composite(tinted_logo(int(W * 0.42), color=(120, 220, 190), opacity=0.14), (int(W * 0.62), int(H * 0.63)))
-    slot(img, W // 2, int(H * 0.022))
+    wd.ellipse((-W * 0.55, -H * 0.42, W * 1.25, H * 0.30), outline=(78, 170, 145, 85), width=170 * S)       # top arc
+    wd.ellipse((-W * 0.35, H * 0.60, W * 2.3, H * 1.95), outline=(72, 166, 142, 82), width=150 * S)      # bottom wave rising to the right
+    img.alpha_composite(soft(waves, 8 * S))
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse((W * 0.45, H * 0.55, W * 1.45, H * 1.15), fill=(70, 165, 140, 70))     # soft light bottom-right
+    img.alpha_composite(soft(glow, 90 * S))
+    # tree watermark bottom-right
+    img.alpha_composite(tinted_logo(int(W * 0.40), color=(140, 225, 195), opacity=0.22), (int(W * 0.58), int(H * 0.60)))
+    slot(img, W // 2, int(H * 0.035))
     d = ImageDraw.Draw(img)
+    # centre: green tree, white AGILE, white TECH EXPERTS (same width as AGILE)
     lg = tinted_logo(int(W * 0.30))
-    green = vgrad(lg.width, lg.height, [(0, (140, 236, 160)), (1, (40, 170, 120))]).convert("RGBA")
+    green = vgrad(lg.width, lg.height, [(0, (150, 240, 165)), (1, (40, 165, 115))]).convert("RGBA")
     green.putalpha(lg.getchannel("A"))
-    img.alpha_composite(green, ((W - lg.width) // 2, int(H * 0.285)))
-    fa = font(190, 700)
-    wa = text_w("AGILE", fa, 4)
-    ya = int(H * 0.285) + lg.height + 10 * S
-    draw_spaced(d, ((W - wa) // 2, ya), "AGILE", fa, (248, 255, 253), spacing=4)
-    ft = font(74, 500)
-    wt = text_w("TECH EXPERTS", ft, 4)
-    draw_spaced(d, ((W - wt) // 2, ya + 215 * S), "TECH EXPERTS", ft, (236, 252, 248), spacing=4)
-    fa2 = font(112, 600)
-    w2 = text_w("AGILE", fa2, 3)
-    gradient_text(img, ((W - w2) // 2, int(H * 0.775)), "AGILE", fa2, (150, 236, 170), (60, 186, 130), spacing=3)
-    ft2 = font(48, 500)
-    w3 = text_w("TECH EXPERTS", ft2, 3)
-    gradient_text(img, ((W - w3) // 2, int(H * 0.775) + 132 * S), "TECH EXPERTS", ft2, (150, 236, 170), (70, 190, 135), spacing=3)
+    img.alpha_composite(green, ((W - lg.width) // 2, int(H * 0.27)))
+    ya = int(H * 0.27) + lg.height - 4 * S
+    fa = font(200, 700)
+    wa = text_w("AGILE", fa, 2)
+    draw_spaced(d, ((W - wa) // 2, ya), "AGILE", fa, (250, 255, 253), spacing=2)
+    ft = fit_font("TECH EXPERTS", wa + 20 * S, 90, 500)
+    wt = text_w("TECH EXPERTS", ft, 1)
+    draw_spaced(d, ((W - wt) // 2, ya + 205 * S), "TECH EXPERTS", ft, (240, 252, 248), spacing=1)
+    # lower green AGILE / TECH EXPERTS
+    fa2 = font(118, 600)
+    w2 = text_w("AGILE", fa2, 2)
+    ft2 = fit_font("TECH EXPERTS", int(w2 * 1.25), 56, 500)
+    w3 = text_w("TECH EXPERTS", ft2, 1)
+    x2 = (W - w3) // 2
+    gradient_text(img, (x2, int(H * 0.77)), "AGILE", fa2, (160, 240, 170), (70, 195, 130), spacing=2)
+    gradient_text(img, (x2, int(H * 0.77) + 128 * S), "TECH EXPERTS", ft2, (150, 232, 170), (80, 195, 140), spacing=1)
     return finish(img)
 
 
