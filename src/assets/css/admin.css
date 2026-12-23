@@ -320,3 +320,21 @@ a.mtile:hover{border-color:#2de2d0}
 .idc-co{font-family:Michroma,Outfit,sans-serif!important;font-size:12px;letter-spacing:.08em}
 .idc-info h3{font-family:Michroma,Outfit,sans-serif!important;font-size:19px;letter-spacing:.03em;text-transform:uppercase}
 .idc-grid b{font-weight:600;font-size:14px}
+/* ---- photo panel + generated ID card ---- */
+.phc{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.phc-ph{width:150px;height:170px;border-radius:16px;overflow:hidden;border:3px solid #fff;box-shadow:0 10px 26px rgba(6,60,60,.22);background:linear-gradient(135deg,#2de2d0,#0b6f6a);flex:none}
+.phc-ph img{width:100%;height:100%;object-fit:cover;display:block}
+.phc-ini{display:grid;place-items:center;width:100%;height:100%;font-size:52px;font-weight:700;color:#fff}
+.phc-i{flex:1;min-width:220px;display:flex;flex-direction:column;gap:3px}
+.phc-i>b{font-family:Montserrat,Outfit,sans-serif;font-size:22px;font-weight:700;color:#0a3d44}
+.phc-i>span{font-size:14px;color:#0b6f6a;font-weight:600}
+.phc-i>span.phc-code{font-size:13px;color:#5b7a80;letter-spacing:.06em}
+.phc-t{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.phc-h{margin:8px 0 0;font-size:12px}
+.idgen{display:flex;gap:22px;justify-content:center;flex-wrap:wrap;padding:8px 0 4px;background:#eef5f4;border-radius:14px}
+.idgen figure{margin:12px 0;text-align:center}
+.idgen img{display:block;width:270px;max-width:80vw;aspect-ratio:1012/1612;border-radius:14px;box-shadow:0 18px 40px rgba(6,40,48,.28);background:#dfeceb}
+.idgen figcaption{font-size:12px;color:#5b7a80;margin-top:8px;letter-spacing:.06em;text-transform:uppercase}
+.idgen-b{flex-wrap:wrap;gap:8px;margin-top:12px}
+.idgen figure{position:relative}
+.idgen figure.ld::after{content:"Making the card…";position:absolute;left:0;right:0;top:45%;font-size:13px;font-weight:600;color:#0b6f6a}

@@ -746,18 +746,35 @@
       : '<span class="av ini ' + (cls || "") + '">' + K.esc(initials(nm)) + "</span>";
   }
   window.ATE_AVATAR = function (kit, id, photo, nm, cls) { K = K || kit; return avatar(id, photo, nm, cls); };
-  function idCard(emp, p, mgrName, company, edit) {
+  // Photo panel on the profile (upload/change/remove photo) + "Generate ID card".
+  // The ID card itself is drawn on the server in the company design (front + back), so the screen, the PNG and the print all match.
+  function photoPanel(emp, p, edit, cardOk) {
     p = p || {};
-    var row = function (k, v) { return v ? "<div><small>" + k + "</small><b>" + K.esc(v) + "</b></div>" : ""; };
-    return '<div class="idcard" id="idcard"><div class="idc-top"><span class="idc-co">' + K.esc(company || "Agile Tech Experts") + '</span><span class="idc-tag">Employee ID card</span></div>' +
-      '<div class="idc-body"><div class="idc-ph">' + avatar(emp.id, p.photo, name(emp), "xl") +
-      (edit ? '<label class="idc-chg" title="Upload a photo"><input type="file" accept="image/jpeg,image/png,image/webp" id="phfile" class="sr-file">📷 ' + (p.photo ? "Change photo" : "Upload photo") + "</label>" : "") + "</div>" +
-      '<div class="idc-info"><h3>' + K.esc(name(emp)) + "</h3><p>" + K.esc(emp.designation || (emp.role === "admin" ? "Director" : "Team member")) + "</p>" +
-      '<div class="idc-grid">' + row("Employee code", p.emp_code) + row("Department", p.department) + row("Joined", p.doj ? dmy(p.doj) : "") + row("Reports to", mgrName) +
-      row("Mobile", p.phone) + row("Email", p.email) + "</div></div></div>" +
-      '<div class="idc-foot">agiletechexpert.com' + (p.emp_code ? " · " + K.esc(p.emp_code) : "") + "</div></div>";
+    var ph = p.photo ? '<img alt="" src="' + K.api + "/hrms/photo/" + emp.id + "?v=" + encodeURIComponent(p.photo) + '">' : '<span class="phc-ini">' + K.esc(initials(name(emp))) + "</span>";
+    return '<div class="phc"><div class="phc-ph">' + ph + '</div><div class="phc-i"><b>' + K.esc(name(emp)) + "</b>" +
+      (emp.designation ? "<span>" + K.esc(emp.designation) + "</span>" : "") + (p.emp_code ? '<span class="phc-code">' + K.esc(p.emp_code) + "</span>" : "") +
+      (edit ? '<div class="phc-t"><label class="idc-chg"><input type="file" accept="image/jpeg,image/png,image/webp" id="phfile" class="sr-file">📷 ' + (p.photo ? "Change photo" : "Upload photo") + "</label>" +
+        (p.photo ? '<button class="abtn g sm" type="button" id="phdel">Remove photo</button>' : "") + "</div>" : "") +
+      (cardOk ? '<div class="phc-t"><button class="abtn" type="button" id="genid">🪪 Generate ID card</button>' + (edit ? '<a class="abtn g sm" href="#" id="toDetails">✎ Edit details</a>' : "") + "</div>" : "") +
+      (edit ? '<p class="muted2 phc-h">The photo is used on the ID card. Use a clear, front-facing photo (JPG or PNG, up to 5 MB).</p>' : "") + "</div></div>";
+  }
+  function idCardModal(emp) {
+    var base = K.api + "/hrms/idcard/" + emp.id + "/", t = "?t=" + Date.now();
+    var m = modal('<div class="ah"><h3>ID card · ' + K.esc(name(emp)) + '</h3><button class="abtn g sm" type="button" data-close>Close</button></div>' +
+      '<div class="idgen"><figure class="ld"><img alt="ID card front" src="' + base + "front.png" + t + '"><figcaption>Front</figcaption></figure>' +
+      '<figure class="ld"><img alt="ID card back" src="' + base + "back.png" + t + '"><figcaption>Back</figcaption></figure></div>' +
+      '<div class="bar end idgen-b"><a class="abtn g" href="' + base + "front.png" + t + '&download=1">Download front (PNG)</a><a class="abtn g" href="' + base + "back.png" + t + '&download=1">Download back (PNG)</a>' +
+      '<a class="abtn g" href="' + base + "card.pdf" + t + '&download=1">Download PDF</a><a class="abtn" target="_blank" rel="noopener" href="' + base + "card.pdf" + t + '">🖨 Print</a></div>' +
+      '<p class="muted2">Card size 54 × 86 mm (standard PVC card). The PDF has both sides at real size, with cut marks; print at 100%.</p>', true);
+    m.querySelectorAll(".idgen img").forEach(function (im) {
+      if (im.complete && im.naturalWidth) im.parentNode.classList.remove("ld");
+      im.onload = function () { im.parentNode.classList.remove("ld"); };
+      im.onerror = function () { im.parentNode.innerHTML = '<p class="msg bad">Could not make the card. Try again.</p>'; };
+    });
   }
   function bindPhoto(empId, after) {
+    var d = $("phdel");
+    if (d) d.onclick = function () { if (confirm("Remove this photo?")) K.call("DELETE", "/hrms/photo/" + empId).then(after).catch(function (er) { alert(er.message); }); };
     var f = $("phfile"); if (!f) return;
     f.onchange = function () {
       var file = f.files[0]; if (!file) return;
@@ -794,7 +811,7 @@
     K.get("/hrms/team/" + id + "?month=" + month).then(function (d) {
       var c = d.card, e = c.employee, s = d.summary;
       var h = top(K.esc(name(e)), K.esc(e.designation || ""), '<a class="abtn g" href="#myteam">← My team</a>');
-      h += '<div class="mhead">' + idCard(e, c.profile, e.manager, null, false) + '<div class="mside"><div class="card"><h3>Today</h3>' +
+      h += '<div class="mhead">' + '<div class="card">' + photoPanel(e, c.profile, false, false) + "</div>" + '<div class="mside"><div class="card"><h3>Today</h3>' +
         pill((MS[c.status] || [c.status])[0], (MS[c.status] || [0, ""])[1]) + (c.today ? '<p class="muted2">In ' + K.esc(c.today.check_in || "—") + " · Out " + K.esc(c.today.check_out || "—") + "<br>" + where(c.today, "in") + "</p>" : "") + "</div>" +
         '<div class="card"><h3>Contact</h3><p class="muted2">' + (d.contact.address ? K.esc(d.contact.address) + "<br>" : "") + (d.contact.emergency ? "Emergency: " + K.esc(d.contact.emergency) : "") +
         (!d.contact.address && !d.contact.emergency ? "Not filled yet." : "") + "</p></div>" +
@@ -836,7 +853,7 @@
   }
 
   // ================================================================ Profiles (mine and, for HR, everyone's)
-  var PF = [["emp_code", "Employee code"], ["email", "Work email"], ["phone", "Mobile"], ["department", "Department"], ["doj", "Date of joining", "date"], ["dob", "Date of birth", "date"],
+  var PF = [["emp_code", "Employee code"], ["designation", "Designation"], ["blood_group", "Blood group"], ["email", "Work email"], ["phone", "Mobile"], ["department", "Department"], ["doj", "Date of joining", "date"], ["dob", "Date of birth", "date"],
     ["gender", "Gender"], ["address", "Address", "", 1], ["emergency", "Emergency contact", "", 1], ["pan", "PAN"], ["uan", "UAN (PF)"], ["esic_no", "ESIC number"], ["bank_name", "Bank"],
     ["bank_account", "Account number"], ["bank_ifsc", "IFSC"], ["exit_date", "Last working day", "date"]];
   function profileView(empId, back) {
@@ -845,14 +862,16 @@
       var p = d.profile, all = d.can_edit_all, e = d.employee, self = e.id === K.me.id;
       var editable = function (k) { return all || (self && d.self_fields.indexOf(k) >= 0); };
       var h = top(self && !back ? "My profile" : K.esc(name(e)), (e.designation ? K.esc(e.designation) + " · " : "") + (d.manager ? "reports to " + K.esc(name(d.manager)) : "no reporting manager"),
-        (back ? '<a class="abtn g" href="#employees">← All employees</a>' : "") + '<button class="abtn g" type="button" id="idprint">Print ID card</button>');
-      h += '<div class="mhead">' + idCard(e, p, d.manager ? name(d.manager) : "", d.company, self || all) + '<div class="mside">' +
+        (back ? '<a class="abtn g" href="#employees">← All employees</a>' : ""));
+      h += '<div class="mhead"><div class="card">' + photoPanel(e, p, self || all, self || all) + '</div><div class="mside">' +
         (d.manager ? '<div class="card"><h3>Reports to</h3><div class="pchip">' + avatar(d.manager.id, d.manager.photo, name(d.manager)) + "<div><b>" + K.esc(name(d.manager)) + "</b><span>" + K.esc(d.manager.designation || "") + "</span></div></div></div>" : "") +
         '<div class="card"><h3>' + (self ? "My team" : "Team") + " (" + d.team.length + ")</h3>" + (d.team.length ? d.team.map(function (x) {
           return '<a class="pchip" href="#' + (self ? "myteam/" : "employees/") + x.id + '">' + avatar(x.id, x.photo, name(x)) + "<div><b>" + K.esc(name(x)) + "</b><span>" + K.esc(x.designation || "") + "</span></div></a>";
         }).join("") : '<p class="muted2">Nobody reports to ' + (self ? "you" : "this person") + " yet.</p>") + "</div></div></div>";
-      h += '<div class="card"><h3>Details</h3><form class="frm" id="prf">' + PF.map(function (f) {
-        var v = p[f[0]] || "";
+      h += '<div class="card" id="detailsCard"><h3>Details</h3><form class="frm" id="prf">' + PF.map(function (f) {
+        var v = f[0] === "designation" ? (e.designation || "") : (p[f[0]] || "");
+        if (f[0] === "blood_group") return "<label>" + f[1] + '<select name="blood_group"' + (editable("blood_group") ? "" : " disabled") + '><option value="">—</option>' +
+          (d.blood_groups || []).map(function (b) { return opt(b, b, b === v); }).join("") + "</select></label>";
         return '<label class="' + (f[3] ? "wide" : "") + '">' + f[1] + '<input name="' + f[0] + '" type="' + (f[2] || "text") + '" value="' + K.esc(v) + '"' + (editable(f[0]) ? "" : " disabled") + "></label>";
       }).join("") + '</form><div class="bar end"><button class="abtn" type="button" id="prsv">Save</button></div><p class="msg" id="prm"></p></div>';
       if (all) h += '<div class="card"><h3>Onboarding checklist</h3><div class="chks">' + d.steps.map(function (s) { return '<label class="chk"><input type="checkbox" data-ob="' + K.esc(s) + '"' + (p.onboarding[s] ? " checked" : "") + "> " + K.esc(s) + "</label>"; }).join("") + "</div></div>";
@@ -864,7 +883,8 @@
       K.main.innerHTML = h;
       var again = function () { profileView(empId, back); };
       bindPhoto(e.id, again);
-      $("idprint").onclick = function () { document.body.classList.add("print-id"); window.print(); setTimeout(function () { document.body.classList.remove("print-id"); }, 500); };
+      if ($("toDetails")) $("toDetails").onclick = function (ev) { ev.preventDefault(); $("detailsCard").scrollIntoView({ behavior: "smooth", block: "start" }); var f = $("prf").querySelector("input:not([disabled])"); if (f) setTimeout(function () { f.focus(); }, 400); };
+      if ($("genid")) $("genid").onclick = function () { idCardModal(e); };
       $("prsv").onclick = function () {
         var b = {};
         PF.forEach(function (f) { if (editable(f[0])) b[f[0]] = $("prf")[f[0]].value; });

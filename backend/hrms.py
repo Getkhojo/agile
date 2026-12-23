@@ -226,6 +226,8 @@ class ProfileIn(BaseModel):
     bank_ifsc: str | None = Field(default=None, max_length=11)
     exit_date: str | None = None
     onboarding: dict | None = None
+    designation: str | None = Field(default=None, max_length=80)
+    blood_group: str | None = Field(default=None, max_length=5)
 
 
 class PolicyIn(BaseModel):
@@ -236,9 +238,10 @@ class PolicyIn(BaseModel):
     published: bool = True
 
 
-SELF_PROFILE_FIELDS = ("phone", "address", "emergency")
+SELF_PROFILE_FIELDS = ("phone", "address", "emergency", "blood_group")
 PROFILE_FIELDS = ("emp_code", "email", "phone", "department", "doj", "dob", "gender", "address", "emergency", "pan", "uan",
-                  "esic_no", "bank_name", "bank_account", "bank_ifsc", "exit_date")
+                  "esic_no", "bank_name", "bank_account", "bank_ifsc", "exit_date", "blood_group")
+BLOOD = ("A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-")
 
 
 # ------------------------------------------------------------------ tables
@@ -314,8 +317,11 @@ def init_tables(db):
             for col in cols:
                 if col.split()[0] not in have:
                     conn.execute("ALTER TABLE %s ADD COLUMN %s" % (table, col))
-        if "photo" not in [r[1] for r in conn.execute("PRAGMA table_info(hr_profiles)")]:
+        pcols = [r[1] for r in conn.execute("PRAGMA table_info(hr_profiles)")]
+        if "photo" not in pcols:
             conn.execute("ALTER TABLE hr_profiles ADD COLUMN photo TEXT")
+        if "blood_group" not in pcols:
+            conn.execute("ALTER TABLE hr_profiles ADD COLUMN blood_group TEXT")
         cols = [r[1] for r in conn.execute("PRAGMA table_info(staff_notifications)")]
         if cols and "to_emp" not in cols:
             conn.execute("ALTER TABLE staff_notifications ADD COLUMN to_emp INTEGER")
@@ -1778,12 +1784,12 @@ def register(app, db, get_session, audit, data_dir):
             raise HTTPException(status_code=415, detail="Photo must be JPG, PNG or WebP.")
 
         def clean():
-            # re-draw the picture into a new 480x480 JPEG: drops EXIF/location and anything hidden in the file
+            # re-draw the picture into a new 800x800 JPEG (sharp enough for a printed ID card): drops EXIF/location and anything hidden in the file
             from PIL import Image, ImageOps
             Image.MAX_IMAGE_PIXELS = 40_000_000
             im = Image.open(io.BytesIO(data))
             im = ImageOps.exif_transpose(im).convert("RGB")
-            im = ImageOps.fit(im, (480, 480), method=Image.LANCZOS, centering=(0.5, 0.4))
+            im = ImageOps.fit(im, (800, 800), method=Image.LANCZOS, centering=(0.5, 0.4))
             out = io.BytesIO()
             im.save(out, "JPEG", quality=86)
             return out.getvalue()
@@ -1819,6 +1825,64 @@ def register(app, db, get_session, audit, data_dir):
         if not f.is_file():
             raise HTTPException(status_code=404, detail="No photo.")
         return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+    def id_info(emp_id):
+        with closing(db()) as conn:
+            emp = emp_row(conn, emp_id)
+            p = conn.execute("SELECT emp_code, phone, email FROM hr_profiles WHERE employee_id=?", (emp_id,)).fetchone()
+        p = dict(p) if p else {}
+        info = {"name": name_of(emp), "designation": emp.get("designation") or "", "emp_code": p.get("emp_code") or "",
+                "phone": p.get("phone") or ""}
+        qr = "\n".join(x for x in ("AGILE TECH EXPERTS", info["name"], info["designation"],
+                                     ("Employee ID: " + info["emp_code"]) if info["emp_code"] else "", info["phone"],
+                                     p.get("email") or "", "agiletechexpert.com") if x)
+        return info, qr
+
+    @app.get("/api/hrms/idqr/{emp_id}")
+    def id_qr(emp_id: int, request: Request):
+        """QR code for the ID card as an SVG (shows the person's ID details when scanned)."""
+        me(request)
+        info, text = id_info(emp_id)
+        from reportlab.graphics import renderSVG
+        from reportlab.graphics.barcode.qr import QrCodeWidget
+        from reportlab.graphics.shapes import Drawing
+        w = QrCodeWidget(text)
+        w.barLevel = "M"
+        w.barBorder = 1
+        x1, y1, x2, y2 = w.getBounds()
+        size = 200
+        d = Drawing(size, size, transform=[size / (x2 - x1), 0, 0, size / (y2 - y1), 0, 0])
+        d.add(w)
+        svg = renderSVG.drawToString(d)
+        return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+    def card_files(emp_id):
+        import idcard
+        info, qr = id_info(emp_id)
+        f = root / "photos" / ("%d.jpg" % emp_id)
+        photo_bytes = f.read_bytes() if f.is_file() else None
+        return info, idcard.front(info, photo_bytes, qr), idcard.back()
+
+    @app.get("/api/hrms/idcard/{emp_id}/{part}")
+    async def id_card(emp_id: int, part: str, request: Request):
+        """The ID card drawn on the server in the company design: front.png, back.png or card.pdf (both sides, print size)."""
+        e = me(request)
+        if not can_manage_photo(e, emp_id):
+            raise HTTPException(status_code=403, detail="Not allowed.")
+        if part not in ("front.png", "back.png", "card.pdf"):
+            raise HTTPException(status_code=404, detail="Not found.")
+        info, front_png, back_png = await run_in_threadpool(card_files, emp_id)
+        h = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        slug = re.sub(r"[^A-Za-z0-9-]+", "-", (info["emp_code"] or info["name"] or "employee")).strip("-") or "employee"
+        if request.query_params.get("download"):
+            h["Content-Disposition"] = 'attachment; filename="ID-card-%s-%s"' % (slug, {"front.png": "front.png", "back.png": "back.png", "card.pdf": "front-back.pdf"}[part])
+        if part == "front.png":
+            return Response(front_png, media_type="image/png", headers=h)
+        if part == "back.png":
+            return Response(back_png, media_type="image/png", headers=h)
+        import idcard
+        pdf_bytes = await run_in_threadpool(idcard.pdf, front_png, back_png)
+        return Response(pdf_bytes, media_type="application/pdf", headers=h)
 
     # ================================================================ my team (manager view)
     TEAM_FIELDS = ("emp_code", "email", "phone", "department", "doj", "photo")
@@ -1915,10 +1979,16 @@ def register(app, db, get_session, audit, data_dir):
             if mgr:
                 mp = conn.execute("SELECT photo FROM hr_profiles WHERE employee_id=?", (mgr["id"],)).fetchone()
                 mgr["photo"] = mp[0] if mp else None
-            company = conn.execute("SELECT value FROM bill_settings WHERE key='company_name'").fetchone()
+            try:
+                cs = {r[0]: r[1] for r in conn.execute("SELECT key, value FROM bill_settings WHERE key IN ('company_name','address','phone','email')")}
+            except Exception:
+                cs = {}
+            company = (cs.get("company_name"),)
         prof = dict(p) if p else {}
         prof["onboarding"] = json.loads(prof.get("onboarding") or "{}")
-        return {"employee": emp, "manager": mgr, "team": team, "company": company[0] if company else "Agile Tech Experts",
+        return {"employee": emp, "manager": mgr, "team": team, "company": company[0] or "Agile Tech Experts",
+                "company_info": {"address": cs.get("address") or "", "phone": cs.get("phone") or "", "email": cs.get("email") or "",
+                                 "web": "agiletechexpert.com"}, "blood_groups": BLOOD,
                 "profile": prof, "docs": docs, "steps": ONBOARD_STEPS, "doc_types": DOC_TYPES,
                 "can_edit_all": has(e, "hr.employees"), "self_fields": SELF_PROFILE_FIELDS}
 
@@ -1936,6 +2006,11 @@ def register(app, db, get_session, audit, data_dir):
         for k in ("doj", "dob", "exit_date"):
             if data.get(k):
                 data[k] = _d(data[k]).isoformat()
+        if data.get("blood_group") and data["blood_group"].strip().upper() not in BLOOD:
+            raise HTTPException(status_code=422, detail="Blood group must be one of " + ", ".join(BLOOD) + ".")
+        desig = data.pop("designation", None)
+        if desig is not None and not full:
+            raise HTTPException(status_code=403, detail="Only HR can change the designation.")
         if data.get("email") and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", data["email"].strip()):
             raise HTTPException(status_code=422, detail="Enter a valid email.")
         if data.get("pan") and not re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", data["pan"].strip().upper()):
@@ -1945,17 +2020,21 @@ def register(app, db, get_session, audit, data_dir):
         with closing(db()) as conn:
             emp_row(conn, emp_id)
             conn.execute("INSERT OR IGNORE INTO hr_profiles (employee_id) VALUES (?)", (emp_id,))
+            if desig is not None:
+                conn.execute("UPDATE employees SET designation=? WHERE id=?", (desig.strip() or None, emp_id))
             sets, args = [], []
             for k, v in data.items():
                 if k == "onboarding":
                     v = json.dumps({s: bool((v or {}).get(s)) for s in ONBOARD_STEPS})
                 elif isinstance(v, str):
                     v = v.strip()
-                    if k in ("pan", "bank_ifsc", "emp_code"):
+                    if k in ("pan", "bank_ifsc", "emp_code", "blood_group"):
                         v = v.upper()
                     v = v or None
                 sets.append(k + "=?")
                 args.append(v)
+            if not sets and desig is not None:
+                conn.commit()
             if sets:
                 try:
                     conn.execute("UPDATE hr_profiles SET %s, updated_by=?, updated_at=? WHERE employee_id=?" % ",".join(sets),
