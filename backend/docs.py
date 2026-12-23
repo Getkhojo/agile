@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+import access
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -605,10 +606,13 @@ def register(app, db, get_session, audit):
         if not s or s["user_type"] != "employee":
             raise HTTPException(status_code=401, detail="Please sign in.")
         with closing(db()) as conn:
-            u = conn.execute("SELECT id, username, name, role, active FROM employees WHERE id=?", (s["user_id"],)).fetchone()
+            u = conn.execute("SELECT id, username, name, role, role_id, perms, active FROM employees WHERE id=?", (s["user_id"],)).fetchone()
+            ok = u and "docs.access" in access.effective(conn, dict(u))
         if not u or not u["active"]:
             raise HTTPException(status_code=401, detail="Please sign in.")
-        return dict(u)
+        if not ok:
+            raise HTTPException(status_code=403, detail="You don't have the Documents right. Ask the admin.")
+        return {k: u[k] for k in ("id", "username", "name", "role", "active")}
 
     def day(s):
         if not s:

@@ -140,19 +140,32 @@ Usernames are lowercase; re-running updates the user. Passwords are stored as sa
 Employees sign in at `/portal/employee/` and land on `/portal/admin/` (the old `/portal/leads/` redirects there).
 Code: `backend/portal.py` (APIs) and `src/assets/js/admin.js` + `src/assets/css/admin.css` (UI).
 
-| Tab | Who | What |
+| Tab | Right | What |
 |-----|-----|------|
-| Overview | staff, admin | new leads, conversations today, off-topic count; admins also see AI cost, clients, unpaid invoices |
-| Leads | staff, admin | search, filter, change status (new/contacted/qualified/won/lost), notes, CSV |
-| AI conversations | staff, admin | every chat and voice call word for word; "possibly off-topic" flag; rate answers good/bad with a note |
-| AI usage & cost | admin | per day: voice calls/minutes, chat requests by provider, tokens, estimated rupees, billed rupees |
-| Users & accounts | admin | create staff/admin and client logins, change role, reset password, enable/disable |
-| Billing | admin | create client invoices (GST added), mark paid/unpaid/cancelled, print |
-| Activity log | admin | who created/changed accounts, invoices and leads |
+| Overview | everyone | only the numbers of their own sections; admins also see AI cost, clients, unpaid invoices |
+| Leads | `leads.view` (+ `leads.edit`, `leads.delete`) | search, filter, status (new/contacted/qualified/won/lost), notes, CSV; delete one or selected |
+| AI conversations | `conversations.view` (+ `.review`, `.delete`) | every chat and voice call word for word; off-topic flag; rate good/bad; delete one or selected |
+| AI usage & cost | `usage.view` | per day: voice calls/minutes, chat requests by provider, tokens, estimated and billed rupees |
+| Billing & inventory, Product licenses | `billing.access`, `licenses.access` | as before |
+| Quotations & letters | `docs.access` | as before |
+| Hiring, Job posts | `hiring.*`, `jobs.manage` | see HIRING.md |
+| Users & rights | `users.manage` | Team, Roles & rights, Clients (details below) |
+| Activity log | `activity.view` | who changed what, including deletes and role changes |
+
+### Roles and rights (`backend/access.py`)
+- **Admin** has every right, always. Only an admin can create, edit or delete roles, make someone admin, or delete a login.
+- The admin makes roles (e.g. HR Executive, Sr HR Manager, Sales Executive) and ticks the rights of each role. Each team member gets
+  one role; the admin can also tick **extra rights** for one person.
+- Someone with `users.manage` (e.g. Sr HR Manager) can create logins, reset passwords and disable accounts, but can only give roles
+  and rights they have themselves, and cannot touch admins or people with more rights than they have. Nobody can change their own rights.
+- First run creates four roles: Staff and Accounts (the same access as the old fixed roles), HR Executive and Sr HR Manager.
+  People created before roles existed keep their old access ("Old access" in the list) until the admin picks a role.
+- A role that people still have cannot be deleted. A client with invoices cannot be deleted (disable it instead).
+- Rights are checked on the server for every request; the menu only hides what someone cannot open.
 
 Clients sign in at `/portal/client/` and see their amount due and invoices.
 
-Roles come from `employees.role`: `admin` or `staff`. Make the first admin with
+Make the first admin with
 `manage.py add-employee <username> <password> "Name" admin`; after that use the portal.
 Changing a password or disabling an account signs that user out immediately.
 

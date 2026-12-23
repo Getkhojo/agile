@@ -163,13 +163,10 @@ def delete_session(token):
 
 
 def is_employee(request):
-    """Employees who may read leads (admin and staff; not the accounts role)."""
-    s = get_session(request.cookies.get("ate_emp"))
-    if not (s and s["user_type"] == "employee"):
-        return False
-    with closing(db()) as conn:
-        r = conn.execute("SELECT role, active FROM employees WHERE id=?", (s["user_id"],)).fetchone()
-    return bool(r and r["active"] and r["role"] != "accounts")
+    """Employees who may read leads (the leads.view right)."""
+    import access
+    e = access.employee(db, get_session, request)
+    return bool(e and "leads.view" in e["perms"])
 
 
 # ------------------------------------------------------------------ fact sheet / Gemini
@@ -604,6 +601,8 @@ import voice  # noqa: E402  (needs SYSTEM_PROMPT, client_ip and db defined above
 import billing  # noqa: E402
 
 portal.register(app, db, get_session, hash_pw)
+import access  # noqa: E402
+access.init(db)
 billing.register(app, db, get_session, portal.audit)
 import licenses  # noqa: E402
 

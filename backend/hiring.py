@@ -31,17 +31,16 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, Response
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
+import access
+import hiring_mail as MAIL
 import hiring_questions as HQ
+import hiring_safety as SAFE
+import threading
 
-# Rights an admin can give to an employee. Later HR modules add their own keys here.
-PERMS = {
-    "hiring.view": "See job applications, answers, CVs and videos",
-    "hiring.manage": "Shortlist, reject and add notes on applications",
-    "hiring.delete": "Remove applications (with their CV and video)",
-    "jobs.manage": "Create, edit, pause and close job posts",
-}
+PERMS = {k: v[1] for k, v in access.PERMS.items() if k.startswith(("hiring.", "jobs."))}
 
 STATUSES = ("new", "shortlisted", "interview", "selected", "on_hold", "rejected")
 JOB_STATUSES = ("open", "paused", "filled", "closed")
@@ -86,8 +85,6 @@ def _sniff(kind, head):
             return ".pdf", "application/pdf"
         if head.startswith(b"PK\x03\x04"):
             return ".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        if head.startswith(b"\xd0\xcf\x11\xe0"):
-            return ".doc", "application/msword"
         return None
     if head.startswith(b"\x1a\x45\xdf\xa3"):
         return ".webm", "video/webm"
@@ -105,26 +102,7 @@ MIME = {".pdf": "application/pdf", ".doc": "application/msword",
 
 
 def send_mail(to, subject, body):
-    host = os.environ.get("SMTP_HOST", "")
-    if not host or not to:
-        return False
-    try:
-        import smtplib
-        from email.message import EmailMessage
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = os.environ.get("SMTP_FROM", os.environ.get("SMTP_USER", ""))
-        msg["To"] = to
-        msg.set_content(body)
-        with smtplib.SMTP(host, int(os.environ.get("SMTP_PORT", "587")), timeout=10) as s:
-            s.starttls()
-            user = os.environ.get("SMTP_USER", "")
-            if user:
-                s.login(user, os.environ.get("SMTP_PASS", ""))
-            s.send_message(msg)
-        return True
-    except Exception:
-        return False
+    return MAIL.send(to, subject, body)
 
 
 # ------------------------------------------------------------------ request bodies
@@ -153,10 +131,12 @@ class ApplyIn(BaseModel):
     assignment: str = Field(default="", max_length=4000)
     consent: bool = False
     website: str = Field(default="", max_length=200)  # honeypot
+    captcha: str = Field(default="", max_length=2048)
 
 
 class AppPatch(BaseModel):
     status: str | None = None
+    send_regret: bool = True
     rating: int | None = None
     notes: str | None = Field(default=None, max_length=4000)
 
@@ -213,9 +193,10 @@ def register(app, db, get_session, audit, data_dir):
         CREATE TABLE IF NOT EXISTS staff_notification_reads (
             notif_id INTEGER NOT NULL, employee_id INTEGER NOT NULL, PRIMARY KEY (notif_id, employee_id));
         """)
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(employees)")]
-        if "perms" not in cols:
-            conn.execute("ALTER TABLE employees ADD COLUMN perms TEXT")
+        have = [r[1] for r in conn.execute("PRAGMA table_info(job_applications)")]
+        for col in ("ack_sent_at TEXT", "followup_sent_at TEXT", "regret_sent_at TEXT", "video_seconds REAL"):
+            if col.split()[0] not in have:
+                conn.execute("ALTER TABLE job_applications ADD COLUMN " + col)
         if not conn.execute("SELECT 1 FROM jobs LIMIT 1").fetchone():
             for j in HQ.SEED_JOBS:
                 conn.execute(
@@ -229,20 +210,7 @@ def register(app, db, get_session, audit, data_dir):
 
     # ---------------- who is asking
     def employee(request):
-        s = get_session(request.cookies.get("ate_emp"))
-        if not s or s["user_type"] != "employee":
-            return None
-        with closing(db()) as conn:
-            r = conn.execute("SELECT id,username,name,role,active,perms FROM employees WHERE id=?", (s["user_id"],)).fetchone()
-        if not r or not r["active"]:
-            return None
-        e = dict(r)
-        try:
-            own = json.loads(e.get("perms") or "[]")
-        except ValueError:
-            own = []
-        e["perms"] = sorted(PERMS) if e["role"] == "admin" else sorted(p for p in own if p in PERMS)
-        return e
+        return access.employee(db, get_session, request)
 
     def need(request, perm=None):
         e = employee(request)
@@ -411,6 +379,16 @@ def register(app, db, get_session, audit, data_dir):
             bad("Write the assignment (at least a few lines).")
         return errs, clean, grammar, rapid, digits
 
+    @app.get("/api/careers/challenge")
+    def careers_challenge(request: Request):
+        ip = (request.headers.get("x-real-ip") or (request.client.host if request.client else ""))[:64]
+        if not _rate("chal:" + ip, 60, 3600):
+            raise HTTPException(status_code=429, detail="Too many requests. Try again later.")
+        cfg = SAFE.config()
+        if cfg["provider"] == "builtin":
+            cfg.update(SAFE.new_challenge())
+        return cfg
+
     @app.post("/api/careers/apply")
     def apply(body: ApplyIn, request: Request):
         ip = (request.headers.get("x-real-ip") or (request.client.host if request.client else ""))[:64]
@@ -418,6 +396,9 @@ def register(app, db, get_session, audit, data_dir):
             raise HTTPException(status_code=400, detail="Could not submit.")
         if not _rate("apply:" + ip, 6, 3600):
             raise HTTPException(status_code=429, detail="Too many applications from this connection. Try again in an hour.")
+        bad = SAFE.verify(body.captcha, ip)
+        if bad:
+            raise HTTPException(status_code=400, detail=bad)
         cleanup_incomplete()
         with closing(db()) as conn:
             job = conn.execute("SELECT * FROM jobs WHERE code=?", (body.job.upper()[:12],)).fetchone()
@@ -489,22 +470,40 @@ def register(app, db, get_session, audit, data_dir):
                     f.write(chunk)
             kindinfo = _sniff(kind, head)
             if size == 0 or not kindinfo:
-                raise HTTPException(status_code=415, detail="CV must be PDF or Word; video must be MP4, MOV or WebM."
+                raise HTTPException(status_code=415, detail="CV must be a PDF or a Word .docx file."
                                     if kind == "cv" else "Video must be MP4, MOV or WebM.")
             ext = kindinfo[0]
+            seconds = None
+            if kind == "cv":
+                problem = await run_in_threadpool(SAFE.check_cv, tmp, ext)
+                if problem:
+                    raise HTTPException(status_code=415, detail=problem)
+                clean = tmp
+            else:
+                try:
+                    clean, seconds = await run_in_threadpool(SAFE.clean_video, tmp)
+                except ValueError as ex:
+                    raise HTTPException(status_code=415, detail=str(ex))
+                except Exception:
+                    raise HTTPException(status_code=415, detail="This video could not be processed. Please record it again.")
+                if clean != tmp:
+                    ext = clean.suffix
+                    size = clean.stat().st_size
             for old in folder.glob(kind + ".*"):
-                if old.suffix != ".part":
+                if old.suffix != ".part" and old != clean:
                     old.unlink()
             final = folder / (kind + ext)
-            os.replace(tmp, final)
+            os.replace(clean, final)
         finally:
-            if tmp.exists():
-                tmp.unlink()
+            for t in (tmp, folder / "video.clean.webm", folder / "video.clean.mp4"):
+                t.unlink(missing_ok=True)
         with closing(db()) as conn:
             conn.execute("UPDATE job_applications SET %s_file=?, %s_size=?, updated_at=? WHERE id=?" % (kind, kind),
                          (final.name, size, _iso(), r["id"]))
+            if kind == "video":
+                conn.execute("UPDATE job_applications SET video_seconds=? WHERE id=?", (seconds, r["id"]))
             conn.commit()
-        return {"ok": True, "size": size}
+        return {"ok": True, "size": size, "seconds": seconds}
 
     @app.post("/api/careers/apply/{ref}/finish")
     def finish(ref: str, token: str = ""):
@@ -522,24 +521,21 @@ def register(app, db, get_session, audit, data_dir):
         title = "%s (%s)" % (job["title"], job["code"])
         notify("application", "New application: %s" % r["name"], "%s · English %s/%s" % (title, r["grammar_score"], r["grammar_total"]),
                "#hiring/%d" % r["id"], "hiring.view")
-        send_mail(r["email"], "We received your application: " + title,
-                  "Dear %s,\n\nThank you for applying for %s at Agile Tech Experts.\n"
-                  "Your reference number is %s.\n\nOur HR team reviews every application. If your profile is shortlisted, "
-                  "we will contact you by phone or email.\n\nRegards,\nHR Team\nAgile Tech Experts Pvt. Ltd.\n"
-                  "https://agiletechexpert.com\n" % (r["name"], title, r["ref"]))
-        hr_to = os.environ.get("HR_NOTIFY_TO") or os.environ.get("ATE_NOTIFY_TO", "")
-        send_mail(hr_to, "New application %s: %s for %s" % (r["ref"], r["name"], title),
-                  "Name: %s\nPhone: %s\nEmail: %s\nCity: %s\nExperience: %s years\nExpected: %s LPA\nEnglish test: %s/%s\n\n"
-                  "Open the staff portal > Hiring to see the answers, video and CV.\n"
-                  % (r["name"], r["phone"], r["email"], r["city"], r["total_exp"], r["expected_ctc"],
-                     r["grammar_score"], r["grammar_total"]))
+        with closing(db()) as conn:
+            full = conn.execute("SELECT * FROM job_applications WHERE id=?", (r["id"],)).fetchone()
+        if MAIL.thank_you(full, title):
+            with closing(db()) as conn:
+                conn.execute("UPDATE job_applications SET ack_sent_at=? WHERE id=?", (_iso(), r["id"]))
+                conn.commit()
+        MAIL.hr_alert(os.environ.get("HR_NOTIFY_TO") or os.environ.get("ATE_NOTIFY_TO", ""), full, title)
         return {"ok": True, "ref": r["ref"]}
 
     # ================================================================ staff: me + notifications
     @app.get("/api/hr/me")
     def hr_me(request: Request):
         e = need(request)
-        return {"id": e["id"], "username": e["username"], "name": e["name"], "role": e["role"], "perms": e["perms"]}
+        return {"id": e["id"], "username": e["username"], "name": e["name"], "role": e["role"],
+                "role_name": e["role_name"], "perms": e["perms"]}
 
     def visible_notifs(conn, e, limit=30):
         rows = conn.execute(
@@ -749,7 +745,9 @@ def register(app, db, get_session, audit, data_dir):
             audit(e["username"], "application_file", "%s %s" % (r["ref"], kind))
         return FileResponse(path, media_type=MIME.get(path.suffix, "application/octet-stream"), filename=nice,
                             content_disposition_type="attachment" if (kind == "cv" or download) else "inline",
-                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                                     "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self'",
+                                     "Cross-Origin-Resource-Policy": "same-origin"})
 
     @app.patch("/api/hr/applications/{app_id}")
     def hr_app_update(app_id: int, b: AppPatch, request: Request):
@@ -784,10 +782,20 @@ def register(app, db, get_session, audit, data_dir):
                     filled = job
             conn.commit()
         audit(e["username"], "application_updated", "%s %s" % (r["ref"], b.status or "notes"))
+        regret_sent = False
+        if b.status == "rejected" and b.send_regret and r["status"] != "rejected" and not r["regret_sent_at"] \
+                and not r["followup_sent_at"]:
+            with closing(db()) as conn:
+                job = conn.execute("SELECT title, code FROM jobs WHERE id=?", (r["job_id"],)).fetchone()
+            if job and MAIL.regret(r, "%s (%s)" % (job["title"], job["code"])):
+                regret_sent = True
+                with closing(db()) as conn:
+                    conn.execute("UPDATE job_applications SET regret_sent_at=? WHERE id=?", (_iso(), app_id))
+                    conn.commit()
         if filled:
             notify("job", "Position filled: %s (%s)" % (filled["title"], filled["code"]),
                    "Removed from the careers page. Reopen it from Job posts if you need more people.", "#jobs", "jobs.manage")
-        return {"ok": True, "job_filled": bool(filled)}
+        return {"ok": True, "job_filled": bool(filled), "regret_sent": regret_sent}
 
     @app.delete("/api/hr/applications/{app_id}")
     def hr_app_delete(app_id: int, request: Request):
@@ -818,35 +826,46 @@ def register(app, db, get_session, audit, data_dir):
         return Response(buf.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="applications%s.csv"' % ("-" + job.upper() if job else "")})
 
-    # ================================================================ rights (admin only)
-    @app.get("/api/hr/rights")
-    def rights(request: Request):
-        e = need(request)
-        if e["role"] != "admin":
-            raise HTTPException(status_code=403, detail="Only an admin can give rights.")
-        with closing(db()) as conn:
-            rows = conn.execute("SELECT id,username,name,role,active,perms FROM employees ORDER BY name, username").fetchall()
-        out = []
-        for r in rows:
-            try:
-                p = json.loads(r["perms"] or "[]")
-            except ValueError:
-                p = []
-            out.append({"id": r["id"], "username": r["username"], "name": r["name"], "role": r["role"],
-                        "active": r["active"], "perms": sorted(PERMS) if r["role"] == "admin" else [x for x in p if x in PERMS]})
-        return {"catalog": PERMS, "employees": out}
+    # Rights and roles are managed on the Users & accounts page (portal.py, access.py).
 
-    @app.put("/api/hr/rights/{emp_id}")
-    def set_rights(emp_id: int, b: RightsIn, request: Request):
-        e = need(request)
-        if e["role"] != "admin":
-            raise HTTPException(status_code=403, detail="Only an admin can give rights.")
-        perms = sorted({p for p in b.perms if p in PERMS})
+    # ================================================================ 7-day automatic update mail
+    def followup_due():
+        """Applications nobody in HR has touched for FOLLOWUP_DAYS days get one polite update mail."""
+        if MAIL.FOLLOWUP_DAYS <= 0 or not MAIL.smtp_ready():
+            return 0
+        cutoff = _iso(_now() - timedelta(days=MAIL.FOLLOWUP_DAYS))
+        sent = 0
         with closing(db()) as conn:
-            r = conn.execute("SELECT username, role FROM employees WHERE id=?", (emp_id,)).fetchone()
-            if not r:
-                raise HTTPException(status_code=404, detail="Employee not found.")
-            conn.execute("UPDATE employees SET perms=? WHERE id=?", (json.dumps(perms), emp_id))
-            conn.commit()
-        audit(e["username"], "rights_changed", "%s: %s" % (r["username"], ", ".join(perms) or "none"))
-        return {"ok": True, "perms": perms}
+            rows = conn.execute("""SELECT a.*, j.title, j.code FROM job_applications a JOIN jobs j ON j.id=a.job_id
+                                   WHERE a.complete=1 AND a.status='new' AND a.updated_by IS NULL AND a.rating IS NULL
+                                   AND a.followup_sent_at IS NULL AND a.regret_sent_at IS NULL AND a.submitted_at<?
+                                   ORDER BY a.id LIMIT 50""", (cutoff,)).fetchall()
+        for r in rows:
+            with closing(db()) as conn:   # claim it first so two workers never mail twice
+                got = conn.execute("UPDATE job_applications SET followup_sent_at=? WHERE id=? AND followup_sent_at IS NULL",
+                                   (_iso(), r["id"])).rowcount
+                conn.commit()
+            if not got:
+                continue
+            if MAIL.followup(r, "%s (%s)" % (r["title"], r["code"])):
+                sent += 1
+                audit("system", "application_followup", r["ref"])
+            else:
+                with closing(db()) as conn:   # mail failed: try again next round
+                    conn.execute("UPDATE job_applications SET followup_sent_at=NULL WHERE id=?", (r["id"],))
+                    conn.commit()
+        return sent
+
+    register.followup_due = followup_due
+
+    def loop():
+        time.sleep(120)
+        while True:
+            try:
+                followup_due()
+            except Exception as ex:
+                print("hiring follow-up failed:", ex.__class__.__name__, flush=True)
+            time.sleep(3600)
+
+    if os.environ.get("HIRING_FOLLOWUP_THREAD", "1") != "0":
+        threading.Thread(target=loop, name="hiring-followup", daemon=True).start()

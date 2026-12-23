@@ -1,4 +1,4 @@
-/* Agile Tech Expert - staff portal: Hiring (applications), Job posts and Rights. Loaded by admin.js. */
+/* Agile Tech Expert - staff portal: Hiring (applications) and Job posts. Rights live on Users & accounts. Loaded by admin.js. */
 (function () {
   "use strict";
   var K = null;
@@ -96,7 +96,7 @@
           : pill(STATUS[a.status], STATUS_CLS[a.status])) +
         stars(a.rating, canEdit ? "r" : "") +
         '<a class="abtn" href="' + base + 'cv">Download CV</a><a class="abtn g" href="' + base + 'video?download=1">Download video</a>' +
-        (canDel ? '<button class="abtn r" type="button" id="adel">Remove</button>' : "") + '</div><p class="msg" id="am"></p>';
+        (canDel ? '<button class="abtn r" type="button" id="adel">Remove</button>' : "") + '</div><p class="msg" id="am"></p>' + mailLine(a);
       h += '<video class="app-video" controls preload="metadata" playsinline src="' + base + 'video"></video>';
       h += '<div class="app-grid"><div class="card"><h3>Contact</h3><dl>' +
         "<dt>Phone</dt><dd><a href=\"tel:" + K.esc(a.phone) + '">' + K.esc(a.phone) + "</a></dd><dt>Email</dt><dd><a href=\"mailto:" + K.esc(a.email) + '">' + K.esc(a.email) + "</a></dd>" +
@@ -126,7 +126,16 @@
         }).catch(function (er) { K.say(msg, false, er.message); });
       }
       var st = document.getElementById("as");
-      if (st) st.onchange = function () { patch({ status: st.value }, "Status: " + STATUS[st.value] + "."); };
+      if (st) st.onchange = function () {
+        var body = { status: st.value };
+        if (st.value === "rejected" && !a.regret_sent_at && !a.followup_sent_at)
+          body.send_regret = confirm("Send a polite \"thank you for applying\" regret email to " + a.name + "?\n\nOK = send the email, Cancel = only change the status.");
+        K.call("PATCH", "/hr/applications/" + a.id, body).then(function (d) {
+          K.say(msg, true, "Status: " + STATUS[st.value] + "." + (d.regret_sent ? " Regret email sent." : "") +
+            (d.job_filled ? " The position is now full and has been taken off the careers page." : ""));
+          if (d.regret_sent) { a.regret_sent_at = new Date().toISOString(); var ml = box.querySelector(".app-mails"); if (ml) ml.outerHTML = mailLine(a); }
+        }).catch(function (er) { K.say(msg, false, er.message); });
+      };
       var sv = document.getElementById("ansave");
       if (sv) sv.onclick = function () { patch({ notes: document.getElementById("an").value }, "Notes saved."); };
       var del = document.getElementById("adel");
@@ -217,37 +226,18 @@
     };
   }
 
-  // ================================================================ rights
-  function rights() {
-    var m = K.main;
-    K.loading();
-    K.get("/hr/rights").then(function (d) {
-      var keys = Object.keys(d.catalog);
-      var h = K.head("Rights", "Give each employee only what they need. Admins have every right. An employee sees only the sections they have a right for.") +
-        '<div class="tblw"><table class="tbl rights"><thead><tr><th>Employee</th>' + keys.map(function (k) { return '<th title="' + K.esc(d.catalog[k]) + '">' + K.esc(k) + "</th>"; }).join("") + "</tr></thead><tbody>";
-      d.employees.forEach(function (e) {
-        var admin = e.role === "admin";
-        h += "<tr><td><b>" + K.esc(e.name || e.username) + '</b><br><span class="muted2">' + K.esc(e.username) + " · " + K.esc(e.role) + (e.active ? "" : " · inactive") + "</span></td>" +
-          keys.map(function (k) {
-            return '<td><input type="checkbox" aria-label="' + K.esc(k + " for " + e.username) + '" data-emp="' + e.id + '" value="' + K.esc(k) + '"' + (e.perms.indexOf(k) >= 0 ? " checked" : "") + (admin ? " disabled" : "") + "></td>";
-          }).join("") + "</tr>";
-      });
-      h += '</tbody></table></div><p class="msg" id="rm"></p><div class="card"><h3>What each right allows</h3><dl class="qa">' +
-        keys.map(function (k) { return "<dt>" + K.esc(k) + "</dt><dd>" + K.esc(d.catalog[k]) + "</dd>"; }).join("") + "</dl></div>";
-      m.innerHTML = h;
-      m.onchange = function (e) {
-        var id = e.target.getAttribute("data-emp"); if (!id) return;
-        var perms = Array.prototype.filter.call(m.querySelectorAll('input[data-emp="' + id + '"]'), function (c) { return c.checked; }).map(function (c) { return c.value; });
-        K.call("PUT", "/hr/rights/" + id, { perms: perms }).then(function () { K.say(document.getElementById("rm"), true, "Saved. They see the change the next time they open the portal."); })
-          .catch(function (er) { K.say(document.getElementById("rm"), false, er.message); e.target.checked = !e.target.checked; });
-      };
-    }).catch(K.fail);
+  function mailLine(a) {
+    var parts = [];
+    parts.push(a.ack_sent_at ? "Thank-you email sent " + K.when(a.ack_sent_at) : "Thank-you email not sent (check SMTP)");
+    if (a.followup_sent_at) parts.push("7-day update email sent " + K.when(a.followup_sent_at));
+    if (a.regret_sent_at) parts.push("Regret email sent " + K.when(a.regret_sent_at));
+    if (a.video_seconds) parts.push("Video " + Math.round(a.video_seconds) + " s");
+    return '<p class="app-mails muted2">✉ ' + parts.map(K.esc).join(" · ") + "</p>";
   }
 
   window.ATE_HIRING = function (kit, view, sub) {
     K = kit;
     if (view === "jobs") jobs();
-    else if (view === "rights") rights();
     else applications(sub);
   };
 })();

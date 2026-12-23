@@ -114,3 +114,14 @@
   .car-q{padding:14px}
   .car-nav .btn{flex:1}
 }
+/* "I am not a robot" */
+.car-robot{margin-top:18px}
+.car-robot-in{display:flex;align-items:center;gap:12px;width:100%;max-width:400px;padding:14px 16px;border:1px solid rgba(15,42,53,.16);border-radius:12px;background:#f8fbfb;font:inherit;font-size:15px;color:var(--ink);cursor:pointer;text-align:left;box-shadow:0 1px 2px rgba(15,42,53,.06)}
+.car-robot-in:hover{border-color:var(--teal-deep)}
+.car-robot-in small{margin-left:auto;font-size:11px;color:var(--ink-2);text-align:right;line-height:1.2;max-width:70px}
+.car-robot-box{flex:none;display:grid;place-items:center;width:24px;height:24px;border:2px solid rgba(15,42,53,.35);border-radius:6px;background:#fff}
+.car-robot-in.busy .car-robot-box{border-color:var(--teal-deep);border-right-color:transparent;border-radius:50%;animation:carspin .7s linear infinite}
+.car-robot-in.ok{cursor:default;border-color:#12c9b6;background:#effcfa}
+.car-robot-in.ok .car-robot-box{border-color:#0e9e8f;background:#0e9e8f;color:#fff}
+.car-robot-in.ok .car-robot-box svg{width:16px;height:16px}
+@keyframes carspin{to{transform:rotate(360deg)}}

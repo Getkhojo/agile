@@ -1,8 +1,8 @@
 """Staff/admin and client portal APIs.
 
 Roles
-  admin  (employees.role = 'admin')  everything below + users, billing, AI usage, audit log
-  staff  (any other employee role)   leads and AI conversations (view, review)
+  Every section needs a right (see access.py). Admin has all rights; everyone else gets the rights of the
+  role the admin gave them (Users & accounts -> Roles) plus any extra rights ticked for that person.
   accounts                            billing (inventory, invoices, receipts, ledgers, reports) - see billing.py
   client (clients table)             own profile and invoices
 
@@ -18,6 +18,7 @@ import re
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
+import access
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -172,7 +173,19 @@ class EmployeeIn(BaseModel):
     username: str = Field(default="", max_length=60)
     password: str = Field(default="", max_length=200)
     name: str = Field(default="", max_length=120)
-    role: str = Field(default="staff", max_length=20)
+    role: str = Field(default="staff", max_length=20)      # older form; role_id wins when given
+    role_id: int | None = None                              # 0 = Admin, else a staff_roles id
+    perms: list[str] | None = None                          # extra rights on top of the role
+
+
+class RoleIn(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+    description: str = Field(default="", max_length=200)
+    perms: list[str] = Field(default_factory=list)
+
+
+class IdList(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
 
 
 class ClientIn(BaseModel):
@@ -195,6 +208,8 @@ class UserPatch(BaseModel):
     notes: str | None = Field(default=None, max_length=1000)
     active: bool | None = None
     password: str | None = Field(default=None, max_length=200)
+    role_id: int | None = None
+    perms: list[str] | None = None
 
 
 class LeadPatch(BaseModel):
@@ -230,24 +245,13 @@ def register(app, db, get_session, hash_pw):
 
     # ---------------- auth helpers
     def employee(request: Request):
-        s = get_session(request.cookies.get("ate_emp"))
-        if not s or s["user_type"] != "employee":
-            return None
-        with closing(db()) as conn:
-            r = conn.execute("SELECT id,username,name,role,active FROM employees WHERE id=?",
-                             (s["user_id"],)).fetchone()
-        return dict(r) if r and r["active"] else None
+        return access.employee(db, get_session, request)
 
-    def need_staff(request):
-        e = employee(request)
-        if not e:
-            raise HTTPException(status_code=401, detail="Please sign in.")
-        if e["role"] == "accounts":
-            raise HTTPException(status_code=403, detail="Accounts users can only open Billing.")
-        return e
+    def need(request, *perms, any_of=False):
+        return access.require(db, get_session, request, *perms, any_of=any_of)
 
     def need_admin(request):
-        e = need_staff(request)
+        e = need(request)
         if e["role"] != "admin":
             raise HTTPException(status_code=403, detail="Only an admin can do this.")
         return e
@@ -313,7 +317,8 @@ def register(app, db, get_session, hash_pw):
     # ---------------- overview
     @app.get("/api/admin/overview")
     def overview(request: Request):
-        e = need_staff(request)
+        e = need(request)
+        e = {k: e[k] for k in ("id", "username", "name", "role", "role_name", "perms")}
         today = _now().strftime("%Y-%m-%d")
         month = _now().strftime("%Y-%m")
         with closing(db()) as conn:
@@ -330,6 +335,12 @@ def register(app, db, get_session, hash_pw):
                                        "AND substr(started_at,1,7)=?", month),
                 "caller_ratings": q("SELECT COUNT(rating) FROM voice_sessions WHERE substr(started_at,1,7)=?", month),
             }
+            if "leads.view" not in e["perms"]:
+                for k in ("leads_total", "leads_new", "leads_today"):
+                    data.pop(k)
+            if "conversations.view" not in e["perms"]:
+                for k in ("conversations_today", "offtopic_unreviewed", "bad_answers", "caller_rating_avg", "caller_ratings"):
+                    data.pop(k)
             if e["role"] == "admin":
                 data.update({
                     "clients": q("SELECT COUNT(*) FROM clients WHERE active=1"),
@@ -353,7 +364,7 @@ def register(app, db, get_session, hash_pw):
     # ---------------- leads (staff)
     @app.patch("/api/admin/leads/{lead_id}")
     def update_lead(lead_id: int, body: LeadPatch, request: Request):
-        e = need_staff(request)
+        e = need(request, "leads.edit")
         sets, args = [], []
         if body.status is not None:
             if body.status not in LEAD_STATUSES:
@@ -372,11 +383,33 @@ def register(app, db, get_session, hash_pw):
         audit(e["username"], "lead.update", "lead %d %s" % (lead_id, body.model_dump(exclude_none=True)))
         return {"ok": True}
 
+    @app.delete("/api/admin/leads/{lead_id}")
+    def delete_lead(lead_id: int, request: Request):
+        e = need(request, "leads.delete")
+        with closing(db()) as conn:
+            r = conn.execute("SELECT name, phone FROM leads WHERE id=?", (lead_id,)).fetchone()
+            if not r:
+                raise HTTPException(status_code=404, detail="Lead not found.")
+            conn.execute("DELETE FROM leads WHERE id=?", (lead_id,))
+            conn.commit()
+        audit(e["username"], "lead.delete", "lead %d %s %s" % (lead_id, r["name"] or "", r["phone"] or ""))
+        return {"ok": True}
+
+    @app.post("/api/admin/leads/delete")
+    def delete_leads(body: IdList, request: Request):
+        e = need(request, "leads.delete")
+        ids = sorted(set(body.ids))
+        with closing(db()) as conn:
+            n = conn.execute("DELETE FROM leads WHERE id IN (%s)" % ",".join("?" * len(ids)), ids).rowcount
+            conn.commit()
+        audit(e["username"], "lead.delete", "%d leads: %s" % (n, ", ".join(map(str, ids))))
+        return {"ok": True, "deleted": n}
+
     # ---------------- conversations (staff)
     @app.get("/api/admin/conversations")
     def list_conversations(request: Request, kind: str = "", flag: str = "", q: str = "",
                            limit: int = 50, offset: int = 0):
-        need_staff(request)
+        need(request, "conversations.view")
         where, args = ["turns>0"], []
         if kind in ("voice", "chat"):
             where.append("kind=?"); args.append(kind)
@@ -403,7 +436,7 @@ def register(app, db, get_session, hash_pw):
 
     @app.get("/api/admin/conversations/{conv_id}")
     def get_conversation(conv_id: int, request: Request):
-        need_staff(request)
+        need(request, "conversations.view")
         with closing(db()) as conn:
             c = conn.execute("SELECT * FROM conversations WHERE id=?", (conv_id,)).fetchone()
             if not c:
@@ -419,7 +452,7 @@ def register(app, db, get_session, hash_pw):
 
     @app.post("/api/admin/conversations/{conv_id}/review")
     def review_conversation(conv_id: int, body: Review, request: Request):
-        e = need_staff(request)
+        e = need(request, "conversations.review")
         if body.rating not in (None, "good", "bad"):
             raise HTTPException(status_code=422, detail="Rating must be good or bad.")
         with closing(db()) as conn:
@@ -430,10 +463,34 @@ def register(app, db, get_session, hash_pw):
             raise HTTPException(status_code=404, detail="Not found.")
         return {"ok": True}
 
+    def _delete_convs(ids):
+        with closing(db()) as conn:
+            q = ",".join("?" * len(ids))
+            conn.execute("DELETE FROM conversation_turns WHERE conv_id IN (%s)" % q, ids)
+            n = conn.execute("DELETE FROM conversations WHERE id IN (%s)" % q, ids).rowcount
+            conn.commit()
+        return n
+
+    @app.delete("/api/admin/conversations/{conv_id}")
+    def delete_conversation(conv_id: int, request: Request):
+        e = need(request, "conversations.delete")
+        if not _delete_convs([conv_id]):
+            raise HTTPException(status_code=404, detail="Not found.")
+        audit(e["username"], "conversation.delete", "conversation %d" % conv_id)
+        return {"ok": True}
+
+    @app.post("/api/admin/conversations/delete")
+    def delete_conversations(body: IdList, request: Request):
+        e = need(request, "conversations.delete")
+        ids = sorted(set(body.ids))
+        n = _delete_convs(ids)
+        audit(e["username"], "conversation.delete", "%d conversations: %s" % (n, ", ".join(map(str, ids))))
+        return {"ok": True, "deleted": n}
+
     # ---------------- AI usage (admin)
     @app.get("/api/admin/usage")
     def usage(request: Request, days: int = 30):
-        need_admin(request)
+        need(request, "usage.view")
         days = max(1, min(days, 120))
         rows = usage_rows(days)
         return {"days": rows, "summary": {
@@ -444,35 +501,152 @@ def register(app, db, get_session, hash_pw):
                       "price_usd_per_million": PRICE, "billing": AI_BILLING}}
 
     # ---------------- users (admin)
+    # ---------------- roles and rights
+    def _roles(conn):
+        out = []
+        for r in conn.execute("SELECT r.*, (SELECT COUNT(*) FROM employees e WHERE e.role_id=r.id AND e.role!='admin') AS users "
+                              "FROM staff_roles r ORDER BY r.name"):
+            d = dict(r)
+            d["perms"] = access._list(d["perms"])
+            out.append(d)
+        return out
+
+    def _catalog():
+        return [{"key": k, "group": g, "label": t} for k, (g, t) in access.PERMS.items()]
+
+    def _clean_perms(perms):
+        bad = [p for p in perms or [] if p not in access.PERMS]
+        if bad:
+            raise HTTPException(status_code=422, detail="Unknown right: " + ", ".join(bad))
+        return [p for p in access.PERMS if p in set(perms or [])]
+
+    def _check_grant(actor, conn, role_id, extra):
+        """A non-admin with users.manage may only hand out rights they have themselves."""
+        if role_id == 0 and actor["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Only an admin can make another admin.")
+        if role_id:
+            r = conn.execute("SELECT perms FROM staff_roles WHERE id=?", (role_id,)).fetchone()
+            if not r:
+                raise HTTPException(status_code=422, detail="That role no longer exists.")
+            want = set(access._list(r[0]))
+        else:
+            want = set()
+        want |= set(extra or [])
+        if actor["role"] != "admin" and not want <= set(actor["perms"]):
+            raise HTTPException(status_code=403, detail="You can only give rights that you have yourself.")
+
+    @app.get("/api/admin/roles")
+    def list_roles(request: Request):
+        need(request, "users.manage")
+        with closing(db()) as conn:
+            return {"roles": _roles(conn), "catalog": _catalog()}
+
+    @app.post("/api/admin/roles")
+    def create_role(body: RoleIn, request: Request):
+        e = need_admin(request)
+        name = body.name.strip()
+        if name.lower() == "admin":
+            raise HTTPException(status_code=422, detail="Admin is built in. Pick another name.")
+        perms = _clean_perms(body.perms)
+        try:
+            with closing(db()) as conn:
+                cur = conn.execute("INSERT INTO staff_roles (name,description,perms,created_at,updated_at) VALUES (?,?,?,?,?)",
+                                   (name, body.description.strip(), json.dumps(perms), _iso(), _iso()))
+                conn.commit()
+        except Exception:
+            raise HTTPException(status_code=409, detail="A role with this name already exists.")
+        audit(e["username"], "role.create", "%s: %s" % (name, ", ".join(perms) or "no rights"))
+        return {"ok": True, "id": cur.lastrowid}
+
+    @app.patch("/api/admin/roles/{role_id}")
+    def update_role(role_id: int, body: RoleIn, request: Request):
+        e = need_admin(request)
+        name = body.name.strip()
+        if name.lower() == "admin":
+            raise HTTPException(status_code=422, detail="Admin is built in. Pick another name.")
+        perms = _clean_perms(body.perms)
+        try:
+            with closing(db()) as conn:
+                cur = conn.execute("UPDATE staff_roles SET name=?,description=?,perms=?,updated_at=? WHERE id=?",
+                                   (name, body.description.strip(), json.dumps(perms), _iso(), role_id))
+                conn.commit()
+        except Exception:
+            raise HTTPException(status_code=409, detail="A role with this name already exists.")
+        if not cur.rowcount:
+            raise HTTPException(status_code=404, detail="Role not found.")
+        audit(e["username"], "role.update", "%s: %s" % (name, ", ".join(perms) or "no rights"))
+        return {"ok": True}
+
+    @app.delete("/api/admin/roles/{role_id}")
+    def delete_role(role_id: int, request: Request):
+        e = need_admin(request)
+        with closing(db()) as conn:
+            r = conn.execute("SELECT name FROM staff_roles WHERE id=?", (role_id,)).fetchone()
+            if not r:
+                raise HTTPException(status_code=404, detail="Role not found.")
+            n = conn.execute("SELECT COUNT(*) FROM employees WHERE role_id=? AND role!='admin'", (role_id,)).fetchone()[0]
+            if n:
+                raise HTTPException(status_code=409, detail="%d team member(s) still have this role. Give them another role first." % n)
+            conn.execute("DELETE FROM staff_roles WHERE id=?", (role_id,))
+            conn.commit()
+        audit(e["username"], "role.delete", r["name"])
+        return {"ok": True}
+
+    # ---------------- users
     @app.get("/api/admin/users")
     def list_users(request: Request):
-        need_admin(request)
+        me = need(request, "users.manage")
         with closing(db()) as conn:
-            emps = conn.execute("SELECT id,username,name,role,active,created_at FROM employees ORDER BY id").fetchall()
+            emps = []
+            for r in conn.execute("""SELECT e.id,e.username,e.name,e.role,e.role_id,e.perms,e.active,e.created_at,
+                                     r.name AS role_name FROM employees e LEFT JOIN staff_roles r ON r.id=e.role_id
+                                     ORDER BY e.active DESC, e.name, e.username"""):
+                d = dict(r)
+                d["extra"] = access._list(d.pop("perms"))
+                d["rights"] = access.effective(conn, {"role": d["role"], "role_id": d["role_id"], "perms": json.dumps(d["extra"])})
+                if d["role"] == "admin":
+                    d["role_name"] = "Admin"
+                elif not d["role_name"]:
+                    d["role_name"] = ("Accounts" if d["role"] == "accounts" else "Staff") + " (old)"
+                emps.append(d)
             clis = conn.execute("SELECT c.id,c.username,c.company,c.contact_name,c.phone,c.email,c.notes,c.active,"
                                 "c.created_at,(SELECT COALESCE(SUM(total),0) FROM invoices i WHERE i.client_id=c.id "
-                                "AND i.status='unpaid') AS due FROM clients c ORDER BY c.id").fetchall()
-        return {"employees": [dict(r) for r in emps], "clients": [dict(r) for r in clis]}
+                                "AND i.status='unpaid') AS due FROM clients c ORDER BY c.active DESC, c.company").fetchall()
+            roles = _roles(conn)
+        return {"employees": emps, "clients": [dict(r) for r in clis], "roles": roles, "catalog": _catalog(),
+                "me": {"id": me["id"], "is_admin": me["role"] == "admin", "perms": me["perms"]}}
 
     @app.post("/api/admin/employees")
     def create_employee(body: EmployeeIn, request: Request):
-        e = need_admin(request)
+        e = need(request, "users.manage")
         u = body.username.strip().lower()
         check_username(u); check_password(body.password)
-        role = body.role if body.role in ("admin", "staff", "accounts") else "staff"
-        try:
-            with closing(db()) as conn:
-                conn.execute("INSERT INTO employees (username,password_hash,name,role,active,created_at) "
-                             "VALUES (?,?,?,?,1,?)", (u, hash_pw(body.password), body.name.strip(), role, _iso()))
+        extra = _clean_perms(body.perms)
+        with closing(db()) as conn:
+            role_id = body.role_id
+            if role_id is None:   # older form: role text
+                if body.role == "admin":
+                    role_id = 0
+                else:
+                    r = conn.execute("SELECT id FROM staff_roles WHERE lower(name)=?",
+                                     ("accounts" if body.role == "accounts" else "staff",)).fetchone()
+                    role_id = r[0] if r else None
+            _check_grant(e, conn, role_id, extra)
+            role = "admin" if role_id == 0 else "staff"
+            try:
+                conn.execute("INSERT INTO employees (username,password_hash,name,role,role_id,perms,active,created_at) "
+                             "VALUES (?,?,?,?,?,?,1,?)", (u, hash_pw(body.password), body.name.strip(), role,
+                                                         role_id or None, json.dumps(extra), _iso()))
                 conn.commit()
-        except Exception:
-            raise HTTPException(status_code=409, detail="That username is already taken.")
-        audit(e["username"], "employee.create", "%s (%s)" % (u, role))
+            except Exception:
+                raise HTTPException(status_code=409, detail="That username is already taken.")
+        audit(e["username"], "employee.create", "%s (role %s%s)" % (u, "admin" if role_id == 0 else role_id,
+                                                                      ", extra " + ", ".join(extra) if extra else ""))
         return {"ok": True}
 
     @app.post("/api/admin/clients")
     def create_client(body: ClientIn, request: Request):
-        e = need_admin(request)
+        e = need(request, "users.manage")
         u = body.username.strip().lower()
         check_username(u); check_password(body.password)
         try:
@@ -488,16 +662,24 @@ def register(app, db, get_session, hash_pw):
         return {"ok": True}
 
     def patch_user(table, user_id, body, actor):
-        fields = {"employees": ("name", "role"),
+        fields = {"employees": ("name",),
                   "clients": ("company", "contact_name", "phone", "email", "notes")}[table]
-        data = body.model_dump(exclude_none=True)
+        data = body.model_dump(exclude_unset=True)
+        data = {k: v for k, v in data.items() if v is not None or k in ("role_id",)}
         sets, args = [], []
         for f in fields:
             if f in data:
-                v = data[f]
-                if f == "role" and v not in ("admin", "staff", "accounts"):
-                    raise HTTPException(status_code=422, detail="Role must be admin, staff or accounts.")
-                sets.append(f + "=?"); args.append(v.strip() if isinstance(v, str) else v)
+                sets.append(f + "=?"); args.append(data[f].strip())
+        if table == "employees" and ("role_id" in data or "perms" in data):
+            with closing(db()) as conn:
+                cur = conn.execute("SELECT role, role_id, perms FROM employees WHERE id=?", (user_id,)).fetchone()
+                if not cur:
+                    raise HTTPException(status_code=404, detail="User not found.")
+                role_id = data["role_id"] if "role_id" in data else (0 if cur["role"] == "admin" else cur["role_id"])
+                extra = _clean_perms(data["perms"]) if "perms" in data else access._list(cur["perms"])
+                _check_grant(actor, conn, role_id, extra)
+            sets += ["role=?", "role_id=?", "perms=?"]
+            args += ["admin" if role_id == 0 else "staff", role_id or None, json.dumps(extra)]
         if "active" in data:
             sets.append("active=?"); args.append(1 if data["active"] else 0)
         if "password" in data:
@@ -516,25 +698,74 @@ def register(app, db, get_session, hash_pw):
         safe = {k: v for k, v in data.items() if k != "password"}
         if "password" in data:
             safe["password"] = "changed"
-        audit(actor, table[:-1] + ".update", "id %d %s" % (user_id, safe))
+        audit(actor["username"], table[:-1] + ".update", "id %d %s" % (user_id, safe))
         return {"ok": True}
+
+    def _target(conn, user_id):
+        t = conn.execute("SELECT id, username, role, role_id, perms FROM employees WHERE id=?", (user_id,)).fetchone()
+        if not t:
+            raise HTTPException(status_code=404, detail="User not found.")
+        return dict(t)
 
     @app.patch("/api/admin/employees/{user_id}")
     def update_employee(user_id: int, body: UserPatch, request: Request):
-        e = need_admin(request)
-        if user_id == e["id"] and (body.active is False or (body.role and body.role != "admin")):
+        e = need(request, "users.manage")
+        with closing(db()) as conn:
+            t = _target(conn, user_id)
+            t_rights = set(access.effective(conn, t))
+        if e["role"] != "admin" and (t["role"] == "admin" or not t_rights <= set(e["perms"])):
+            raise HTTPException(status_code=403, detail="Only an admin can change this person's login.")
+        if user_id == e["id"] and (body.active is False or ("role_id" in body.model_fields_set and body.role_id != 0
+                                                             and e["role"] == "admin")):
             raise HTTPException(status_code=422, detail="You cannot deactivate or demote your own admin account.")
-        return patch_user("employees", user_id, body, e["username"])
+        if e["role"] != "admin" and user_id == e["id"] and ({"role_id", "perms"} & body.model_fields_set):
+            raise HTTPException(status_code=403, detail="You cannot change your own rights.")
+        return patch_user("employees", user_id, body, e)
+
+    @app.delete("/api/admin/employees/{user_id}")
+    def delete_employee(user_id: int, request: Request):
+        e = need_admin(request)
+        if user_id == e["id"]:
+            raise HTTPException(status_code=422, detail="You cannot remove your own account.")
+        with closing(db()) as conn:
+            t = _target(conn, user_id)
+            if t["role"] == "admin" and conn.execute(
+                    "SELECT COUNT(*) FROM employees WHERE role='admin' AND active=1 AND id!=?", (user_id,)).fetchone()[0] == 0:
+                raise HTTPException(status_code=422, detail="Keep at least one active admin.")
+            conn.execute("DELETE FROM sessions WHERE user_type='employee' AND user_id=?", (user_id,))
+            try:
+                conn.execute("DELETE FROM staff_notification_reads WHERE employee_id=?", (user_id,))
+            except Exception:
+                pass
+            conn.execute("DELETE FROM employees WHERE id=?", (user_id,))
+            conn.commit()
+        audit(e["username"], "employee.delete", t["username"])
+        return {"ok": True}
 
     @app.patch("/api/admin/clients/{user_id}")
     def update_client(user_id: int, body: UserPatch, request: Request):
+        e = need(request, "users.manage")
+        return patch_user("clients", user_id, body, e)
+
+    @app.delete("/api/admin/clients/{user_id}")
+    def delete_client(user_id: int, request: Request):
         e = need_admin(request)
-        return patch_user("clients", user_id, body, e["username"])
+        with closing(db()) as conn:
+            c = conn.execute("SELECT username FROM clients WHERE id=?", (user_id,)).fetchone()
+            if not c:
+                raise HTTPException(status_code=404, detail="Client not found.")
+            if conn.execute("SELECT COUNT(*) FROM invoices WHERE client_id=?", (user_id,)).fetchone()[0]:
+                raise HTTPException(status_code=409, detail="This client has invoices. Turn the login off instead of removing it.")
+            conn.execute("DELETE FROM sessions WHERE user_type='client' AND user_id=?", (user_id,))
+            conn.execute("DELETE FROM clients WHERE id=?", (user_id,))
+            conn.commit()
+        audit(e["username"], "client.delete", c["username"])
+        return {"ok": True}
 
     # ---------------- billing (admin)
     @app.get("/api/admin/invoices")
     def list_invoices(request: Request, status: str = "", client_id: int = 0):
-        need_admin(request)
+        need(request, "billing.access")
         where, args = ["1=1"], []
         if status in ("unpaid", "paid", "cancelled"):
             where.append("i.status=?"); args.append(status)
@@ -548,7 +779,7 @@ def register(app, db, get_session, hash_pw):
 
     @app.post("/api/admin/invoices")
     def create_invoice(body: InvoiceIn, request: Request):
-        e = need_admin(request)
+        e = need(request, "billing.access")
         gst = GST_PCT if body.gst_pct is None else body.gst_pct
         total = round(body.amount * (1 + gst / 100.0), 2)
         with closing(db()) as conn:
@@ -569,7 +800,7 @@ def register(app, db, get_session, hash_pw):
 
     @app.patch("/api/admin/invoices/{inv_id}")
     def update_invoice(inv_id: int, body: InvoicePatch, request: Request):
-        e = need_admin(request)
+        e = need(request, "billing.access")
         sets, args = [], []
         if body.status is not None:
             if body.status not in ("unpaid", "paid", "cancelled"):
@@ -591,7 +822,7 @@ def register(app, db, get_session, hash_pw):
     # ---------------- audit log (admin)
     @app.get("/api/admin/audit")
     def audit_list(request: Request, limit: int = 100):
-        need_admin(request)
+        need(request, "activity.view")
         with closing(db()) as conn:
             rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?",
                                 (max(1, min(limit, 500)),)).fetchall()

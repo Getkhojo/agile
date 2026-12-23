@@ -8,15 +8,32 @@ Run with the backend venv, from the backend folder:
   venv/bin/python manage.py deactivate    employee|client <username>
   venv/bin/python manage.py list
   venv/bin/python manage.py billing-reset transactions|all --yes
+  venv/bin/python manage.py test-mail you@example.com
+  venv/bin/python manage.py hiring-followup
+
+test-mail sends one sample candidate "thank you" mail so you can check SMTP and how it looks.
+hiring-followup sends the 7-day update mails now (the API also does this by itself every hour).
 
 billing-reset clears test billing data. "transactions" deletes invoices, receipts, stock moves and serial
 numbers (keeps accounts, items and company settings). "all" also deletes accounts and items.
 
 Usernames are stored lowercase. Re-adding an existing username updates it.
 """
+import os
 import sys
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
+
+# Read backend/.env when the variables are not already set (the service gets them from systemd).
+_env = Path(__file__).with_name(".env")
+if _env.is_file():
+    for _line in _env.read_text().splitlines():
+        _line = _line.strip()
+        if _line and not _line.startswith("#") and "=" in _line:
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+os.environ["HIRING_FOLLOWUP_THREAD"] = "0"
 
 from app import db, hash_pw  # reuses the same DB path and hashing
 
@@ -97,6 +114,18 @@ def main(argv):
             with closing(db()) as conn:
                 billing.reset_billing(conn, scope)
             print("Billing data cleared (%s). Company settings kept." % scope)
+        elif cmd == "test-mail":
+            import hiring_mail
+            if not hiring_mail.smtp_ready():
+                print("SMTP_HOST is not set in backend/.env")
+                return
+            sample = {"name": "Test Candidate", "email": argv[1], "ref": "AGL-TEST-00000"}
+            ok = hiring_mail.thank_you(sample, "HR Executive (AG100)")
+            print("Mail sent to %s" % argv[1] if ok else "Mail NOT sent. Check SMTP_* in backend/.env and the API log.")
+        elif cmd == "hiring-followup":
+            import app as _app
+            import hiring
+            print("Update mails sent: %d" % hiring.register.followup_due())
         else:
             print(__doc__)
     except IndexError:

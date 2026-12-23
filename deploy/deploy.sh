@@ -12,6 +12,13 @@ git reset --hard "origin/$BRANCH"
 chown -R www-data:www-data "$SITE_DIR/public"
 chown -R www-data:www-data "$SITE_DIR/backend"
 
+# ffmpeg checks and cleans the careers video uploads (installed once)
+if ! command -v ffprobe >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q ffmpeg >/dev/null 2>&1 \
+        || { apt-get update -q >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -q ffmpeg >/dev/null 2>&1; } \
+        || echo "warning: ffmpeg could not be installed; videos are accepted after the basic file check only"
+fi
+
 # Backend deps (only if the venv exists; first-time setup is in docs/BACKEND.md)
 if [ -x "$SITE_DIR/backend/venv/bin/pip" ]; then
     "$SITE_DIR/backend/venv/bin/pip" install -q -r "$SITE_DIR/backend/requirements.txt" || true

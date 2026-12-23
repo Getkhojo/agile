@@ -63,6 +63,7 @@
     lead.innerHTML = '<span class="chip">' + esc(JOB.code) + "</span> " + esc(JOB.department || "") + " · " + esc(JOB.location) + " · " + esc(JOB.experience || "");
     jobSchema();
     restore();
+    loadRobot();
     render();
   }).catch(function (e) { showClosed(e.message); });
 
@@ -273,9 +274,10 @@
       '<div class="car-video"><video id="carVid" playsinline></video><div class="car-vid-empty" id="carVidEmpty">' + ICON.cam + "<span>No video yet</span></div>" +
       '<div class="car-rec" id="carRec" hidden><i></i><b id="carRecTime">1:00</b></div></div>' +
       '<div class="car-vbtns" id="carVBtns"></div><input type="file" id="carVidFile" accept="video/mp4,video/quicktime,video/webm,video/*" capture="user" hidden>' +
-      '<h2 class="h3" style="margin-top:24px">Your CV</h2><p class="muted">PDF or Word, up to 5 MB.</p>' +
-      '<div class="car-file" id="carCv">' + (cv ? cvChip(cv) : '<label class="btn btn-g"><input type="file" id="carCvFile" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>' + ICON.up + " Choose CV</label>") + "</div>" +
+      '<h2 class="h3" style="margin-top:24px">Your CV</h2><p class="muted">PDF or Word (.docx), up to 5 MB. Files with macros, scripts or passwords are not accepted.</p>' +
+      '<div class="car-file" id="carCv">' + (cv ? cvChip(cv) : '<label class="btn btn-g"><input type="file" id="carCvFile" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>' + ICON.up + " Choose CV</label>") + "</div>" +
       '<label class="car-consent"><input type="checkbox" data-k="consent"' + (val("consent") ? " checked" : "") + '><span>I confirm the details are true. Agile Tech Experts may store my application, video and CV for hiring and contact me about it, as described in the <a href="' + esc(box.getAttribute("data-privacy")) + '" target="_blank" rel="noopener">privacy policy</a>.</span></label>' +
+      '<div class="car-robot" id="carRobot"></div>' +
       '<div class="car-upload" id="carUp" hidden><div class="car-up-bar"><i id="carUpBar"></i></div><span id="carUpText">Uploading…</span></div>';
   }
   function cvChip(f) { return '<div class="car-chip">' + ICON.check + "<span>" + esc(f.name) + " · " + mb(f.size) + '</span><button type="button" class="btn btn-g btn-sm" data-cvdel>Remove</button></div>'; }
@@ -283,10 +285,11 @@
   var stream = null, recorder = null, chunks = [], recTimer = null, recStart = 0;
   function bindFiles() {
     showVideo();
+    drawRobot();
     var cvInput = $("#carCvFile");
     if (cvInput) cvInput.addEventListener("change", function () {
       var f = cvInput.files[0]; if (!f) return;
-      if (!/\.(pdf|docx?)$/i.test(f.name)) { err("CV must be a PDF or Word file."); return; }
+      if (!/\.(pdf|docx)$/i.test(f.name)) { err("CV must be a PDF or a Word .docx file. Old .doc files: save as PDF first."); return; }
       if (f.size > CV_MAX) { err("CV is larger than 5 MB."); return; }
       err(""); state.cv = f; $("#carCv").innerHTML = cvChip(f); bindCvDel();
     });
@@ -427,6 +430,7 @@
       if (!state.video) return "Add your 1-minute video introduction.";
       if (!state.cv) return "Upload your CV.";
       if (!f.consent) return "Please tick the confirmation box.";
+      if (!state.sub && !state.captcha) return "Please tick \"I am not a robot\".";
     }
     return "";
   }
@@ -442,6 +446,86 @@
     if (e.target.hasAttribute && e.target.hasAttribute("data-r")) state.rapid[e.target.getAttribute("data-r")] = e.target.value;
   });
 
+  // ---------- "I am not a robot": Cloudflare Turnstile when the server has keys, else a built-in check
+  var ROBOT = null;
+  function loadRobot() {
+    state.captcha = "";
+    getJSON("/careers/challenge").then(function (d) { ROBOT = d; drawRobot(); }).catch(function () { ROBOT = null; drawRobot(); });
+  }
+  function drawRobot() {
+    var rb = $("#carRobot"); if (!rb) return;
+    if (state.sub) { rb.innerHTML = ""; return; }
+    if (!ROBOT) { rb.innerHTML = '<div class="car-robot-in"><span>Robot check could not load. Refresh the page.</span></div>'; return; }
+    if (ROBOT.provider === "turnstile") {
+      rb.innerHTML = '<div id="carTs"></div>';
+      var go = function () {
+        try {
+          window.turnstile.render("#carTs", { sitekey: ROBOT.site_key, theme: "light",
+            callback: function (t) { state.captcha = t; err(""); }, "expired-callback": function () { state.captcha = ""; },
+            "error-callback": function () { state.captcha = ""; } });
+        } catch (e) { /* not ready */ }
+      };
+      if (window.turnstile) go();
+      else if (!document.getElementById("cf-ts")) {
+        var sc = document.createElement("script"); sc.id = "cf-ts"; sc.async = true;
+        sc.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; sc.onload = go;
+        document.head.appendChild(sc);
+      } else document.getElementById("cf-ts").addEventListener("load", go);
+      return;
+    }
+    var done = !!state.captcha;
+    rb.innerHTML = '<button type="button" class="car-robot-in' + (done ? " ok" : "") + '" id="carRobotBtn" aria-pressed="' + done + '">' +
+      '<i class="car-robot-box">' + (done ? ICON.check : "") + '</i><span>' + (done ? "Verified" : "I am not a robot") + '</span>' +
+      '<small>Agile security check</small></button>';
+    if (!done) $("#carRobotBtn").addEventListener("click", solveRobot);
+  }
+  function solveRobot() {
+    var b = $("#carRobotBtn"); if (!b || b.classList.contains("busy")) return;
+    b.classList.add("busy"); b.querySelector("span").textContent = "Checking…";
+    var salt = ROBOT.salt, bits = ROBOT.bits, nonce = 0;
+    function zeros(h) { var n = 0; for (var i = 0; i < 8; i++) { var w = h[i] >>> 0; if (w === 0) { n += 32; continue; } return n + Math.clz32(w); } return n; }
+    (function chunk() {
+      var end = nonce + 4000;
+      for (; nonce < end; nonce++) {
+        if (zeros(sha256(salt + nonce)) >= bits) {
+          state.captcha = ROBOT.challenge + "." + nonce; err("");
+          setTimeout(drawRobot, 250); return;
+        }
+      }
+      setTimeout(chunk, 0);
+    })();
+  }
+  // SHA-256 of a short ASCII string (enough for the robot check)
+  var K256 = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  var W256 = new Array(64);
+  function sha256(str) {
+    var bytes = [], i; for (i = 0; i < str.length; i++) bytes.push(str.charCodeAt(i) & 255);
+    var bitLen = bytes.length * 8; bytes.push(0x80); while (bytes.length % 64 !== 56) bytes.push(0);
+    for (i = 7; i >= 0; i--) bytes.push(i > 3 ? 0 : (bitLen >>> (i * 8)) & 255);
+    var h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    for (var o = 0; o < bytes.length; o += 64) {
+      var w = W256, t;
+      for (t = 0; t < 16; t++) w[t] = (bytes[o + t * 4] << 24) | (bytes[o + t * 4 + 1] << 16) | (bytes[o + t * 4 + 2] << 8) | bytes[o + t * 4 + 3];
+      for (t = 16; t < 64; t++) {
+        var x = w[t - 15], y = w[t - 2];
+        var s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+        var s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+      }
+      var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+      for (t = 0; t < 64; t++) {
+        var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        var t1 = (hh + S1 + ((e & f) ^ (~e & g)) + K256[t] + w[t]) | 0;
+        var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        var t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        hh = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+      h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
+    }
+    return h;
+  }
+
   // ---------- submit: answers, then CV, then video, then finish
   function payload() {
     var f = state.fields || {};
@@ -452,7 +536,7 @@
       passing_year: n("passing_year"), grade: f.grade || "", total_exp: n("total_exp"), relevant_exp: n("relevant_exp"),
       current_ctc: n("current_ctc"), expected_ctc: n("expected_ctc"), notice_days: n("notice_days") == null ? null : Math.round(n("notice_days")),
       answers: state.answers, grammar: state.grammar, grammar_seconds: state.grammarSeconds, rapid: state.rapid,
-      assignment: f.assignment || "", consent: !!f.consent, website: f.website || ""
+      assignment: f.assignment || "", consent: !!f.consent, website: f.website || "", captcha: state.captcha || ""
     };
   }
   function put(url, blob, label, from, to) {
@@ -499,6 +583,7 @@
       })
       .catch(function (e) {
         sending = false; btn.disabled = false; $("#carUp").hidden = true;
+        if (!state.sub) { state.captcha = ""; loadRobot(); }   // a used or rejected robot check cannot be sent again
         err(e.message);
       });
   }

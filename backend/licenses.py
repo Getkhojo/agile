@@ -32,6 +32,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import access
 from fastapi import HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
@@ -265,12 +266,14 @@ def register(app, db, get_session, audit):
         if not s or s["user_type"] != "employee":
             raise HTTPException(status_code=401, detail="Please sign in.")
         with closing(db()) as conn:
-            u = conn.execute("SELECT id, username, role, active FROM employees WHERE id=?", (s["user_id"],)).fetchone()
+            u = conn.execute("SELECT id, username, role, role_id, perms, active FROM employees WHERE id=?", (s["user_id"],)).fetchone()
+            ok = u and (u["role"] == "admin" if roles == ("admin",) else "licenses.access" in access.effective(conn, dict(u)))
         if not u or not u["active"]:
             raise HTTPException(status_code=401, detail="Please sign in.")
-        if u["role"] not in roles:
-            raise HTTPException(status_code=403, detail="Licenses are only for admin and accounts users.")
-        return dict(u)
+        if not ok:
+            raise HTTPException(status_code=403, detail="Only an admin can do this." if roles == ("admin",) else
+                                "You don't have the Licenses right. Ask the admin.")
+        return {k: u[k] for k in ("id", "username", "role", "active")}
 
     def valid_date(s, what):
         try:
