@@ -298,6 +298,8 @@ def init_tables(db):
             for code, name, quota, paid, carry, half in DEFAULT_LEAVES:
                 conn.execute("INSERT INTO hr_leave_types (code,name,quota,paid,carry_max,half_day) VALUES (?,?,?,?,?,?)",
                              (code, name, quota, paid, carry, half))
+        if "photo" not in [r[1] for r in conn.execute("PRAGMA table_info(hr_profiles)")]:
+            conn.execute("ALTER TABLE hr_profiles ADD COLUMN photo TEXT")
         cols = [r[1] for r in conn.execute("PRAGMA table_info(staff_notifications)")]
         if cols and "to_emp" not in cols:
             conn.execute("ALTER TABLE staff_notifications ADD COLUMN to_emp INTEGER")
@@ -581,6 +583,7 @@ def register(app, db, get_session, audit, data_dir):
     (root / "form16").mkdir(parents=True, exist_ok=True)
     (root / "docs").mkdir(parents=True, exist_ok=True)
     (root / "policies").mkdir(parents=True, exist_ok=True)
+    (root / "photos").mkdir(parents=True, exist_ok=True)
 
     def me(request, *perms, any_of=False):
         return access.require(db, get_session, request, *perms, any_of=any_of)
@@ -604,7 +607,7 @@ def register(app, db, get_session, audit, data_dir):
     def can_see_emp(conn, e, emp_id, hr_perm):
         if emp_id == e["id"] or e["role"] == "admin" or has(e, hr_perm) or has(e, "approvals.all"):
             return True
-        return emp_id in team_ids(conn, e)
+        return emp_id in subtree(conn, e["id"])
 
     def notify_to(emp_id, title, body="", link=""):
         if not emp_id:
@@ -643,7 +646,8 @@ def register(app, db, get_session, audit, data_dir):
             if team or e["role"] == "admin" or has(e, "approvals.all"):
                 pend = len(pending_for(conn, e))
             prof = conn.execute("SELECT * FROM hr_profiles WHERE employee_id=?", (e["id"],)).fetchone()
-        return {"id": e["id"], "team_size": len(team), "approvals_pending": pend, "manager": bool(team),
+            below = len(subtree(conn, e["id"]))
+        return {"id": e["id"], "team_size": len(team), "team_all": below, "approvals_pending": pend, "manager": bool(team),
                 "can_approve_all": e["role"] == "admin" or has(e, "approvals.all"), "profile": dict(prof) if prof else {}}
 
     # ================================================================ settings, holidays
@@ -1340,7 +1344,7 @@ def register(app, db, get_session, audit, data_dir):
     def can_assign(conn, e, assignee):
         if not assignee or assignee == e["id"] or e["role"] == "admin" or has(e, "tasks.manage"):
             return True
-        return assignee in team_ids(conn, e)
+        return assignee in subtree(conn, e["id"])
 
     @app.get("/api/hrms/tasks")
     def tasks(request: Request, scope: str = "mine", status: str = ""):
@@ -1354,7 +1358,7 @@ def register(app, db, get_session, audit, data_dir):
             args += [e["id"], e["id"]]
         elif scope == "team":
             with closing(db()) as conn:
-                team = team_ids(conn, e)
+                team = subtree(conn, e["id"])
             where.append("t.assignee_id IN (%s)" % ",".join("?" * len(team)) if team else "0")
             args += team
         else:
@@ -1368,7 +1372,9 @@ def register(app, db, get_session, audit, data_dir):
         with closing(db()) as conn:
             rows = conn.execute("SELECT t.* FROM hr_tasks t WHERE %s ORDER BY CASE t.status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 ELSE 2 END, "
                                 "COALESCE(t.due,'9999'), t.id DESC LIMIT 300" % (" AND ".join(where) or "1=1"), args).fetchall()
-            team = [dict(x) for x in conn.execute("SELECT id, name, username FROM employees WHERE active=1 AND reports_to=? ORDER BY name", (e["id"],))]
+            sub = subtree(conn, e["id"])
+            team = [dict(x) for x in conn.execute("SELECT id, name, username FROM employees WHERE active=1 AND id IN (%s) ORDER BY name"
+                                                  % (",".join("?" * len(sub)) or "NULL"), sub)] if sub else []
             everyone = [dict(x) for x in conn.execute("SELECT id, name, username FROM employees WHERE active=1 ORDER BY name")] \
                 if (e["role"] == "admin" or has(e, "tasks.manage")) else []
             return {"items": [task_out(conn, r) for r in rows], "team": team, "everyone": everyone}
@@ -1406,7 +1412,7 @@ def register(app, db, get_session, audit, data_dir):
 
     def task_visible(conn, e, r):
         return (r["assignee_id"] == e["id"] or r["created_by_id"] == e["id"] or e["role"] == "admin" or has(e, "tasks.manage")
-                or r["assignee_id"] in team_ids(conn, e))
+                or r["assignee_id"] in subtree(conn, e["id"]))
 
     @app.patch("/api/hrms/tasks/{tid}")
     def edit_task(tid: int, b: TaskPatch, request: Request):
@@ -1415,7 +1421,7 @@ def register(app, db, get_session, audit, data_dir):
             r = conn.execute("SELECT * FROM hr_tasks WHERE id=?", (tid,)).fetchone()
             if not r or not task_visible(conn, e, r):
                 raise HTTPException(status_code=404, detail="Not found.")
-            boss = r["created_by_id"] == e["id"] or e["role"] == "admin" or has(e, "tasks.manage") or r["assignee_id"] in team_ids(conn, e)
+            boss = r["created_by_id"] == e["id"] or e["role"] == "admin" or has(e, "tasks.manage") or r["assignee_id"] in subtree(conn, e["id"])
             sets, args = [], []
             if b.status is not None:
                 if b.status not in TASK_STATUS:
@@ -1602,6 +1608,135 @@ def register(app, db, get_session, audit, data_dir):
         audit(e["username"], "ticket.delete", r[0] if r else str(tid))
         return {"ok": True}
 
+    # ================================================================ photo (ID card)
+    def subtree(conn, boss_id):
+        """Everyone below a manager: direct reports, their reports, and so on."""
+        out, todo = [], [boss_id]
+        while todo:
+            cur = todo.pop()
+            for r in conn.execute("SELECT id FROM employees WHERE reports_to=? AND active=1", (cur,)):
+                if r[0] not in out and r[0] != boss_id:
+                    out.append(r[0])
+                    todo.append(r[0])
+        return out
+
+    def can_manage_photo(e, emp_id):
+        return emp_id == e["id"] or has(e, "hr.employees") or has(e, "users.manage") or e["role"] == "admin"
+
+    @app.put("/api/hrms/photo/{emp_id}")
+    async def upload_photo(emp_id: int, request: Request):
+        e = me(request)
+        if not can_manage_photo(e, emp_id):
+            raise HTTPException(status_code=403, detail="Not allowed.")
+        data = await read_upload(request)
+        if not (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
+            raise HTTPException(status_code=415, detail="Photo must be JPG, PNG or WebP.")
+
+        def clean():
+            # re-draw the picture into a new 480x480 JPEG: drops EXIF/location and anything hidden in the file
+            from PIL import Image, ImageOps
+            Image.MAX_IMAGE_PIXELS = 40_000_000
+            im = Image.open(io.BytesIO(data))
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im = ImageOps.fit(im, (480, 480), method=Image.LANCZOS, centering=(0.5, 0.4))
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=86)
+            return out.getvalue()
+        try:
+            jpg = await run_in_threadpool(clean)
+        except Exception:
+            raise HTTPException(status_code=415, detail="This picture could not be read. Try another photo.")
+        with closing(db()) as conn:
+            emp_row(conn, emp_id)
+            (root / "photos" / ("%d.jpg" % emp_id)).write_bytes(jpg)
+            conn.execute("INSERT OR IGNORE INTO hr_profiles (employee_id) VALUES (?)", (emp_id,))
+            conn.execute("UPDATE hr_profiles SET photo=?, updated_by=?, updated_at=? WHERE employee_id=?",
+                         (_iso(), e["username"], _iso(), emp_id))
+            conn.commit()
+        audit(e["username"], "hr.photo", "emp %d" % emp_id)
+        return {"ok": True}
+
+    @app.delete("/api/hrms/photo/{emp_id}")
+    def delete_photo(emp_id: int, request: Request):
+        e = me(request)
+        if not can_manage_photo(e, emp_id):
+            raise HTTPException(status_code=403, detail="Not allowed.")
+        (root / "photos" / ("%d.jpg" % emp_id)).unlink(missing_ok=True)
+        with closing(db()) as conn:
+            conn.execute("UPDATE hr_profiles SET photo=NULL WHERE employee_id=?", (emp_id,))
+            conn.commit()
+        return {"ok": True}
+
+    @app.get("/api/hrms/photo/{emp_id}")
+    def photo(emp_id: int, request: Request):
+        me(request)
+        f = root / "photos" / ("%d.jpg" % emp_id)
+        if not f.is_file():
+            raise HTTPException(status_code=404, detail="No photo.")
+        return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+    # ================================================================ my team (manager view)
+    TEAM_FIELDS = ("emp_code", "email", "phone", "department", "doj", "photo")
+
+    def member_card(conn, emp_id, S, full_h, half_h, hol, today):
+        x = conn.execute("""SELECT e.id, e.username, e.name, e.designation, e.reports_to, m.name AS manager
+                            FROM employees e LEFT JOIN employees m ON m.id=e.reports_to WHERE e.id=?""", (emp_id,)).fetchone()
+        p = conn.execute("SELECT %s FROM hr_profiles WHERE employee_id=?" % ",".join(TEAM_FIELDS), (emp_id,)).fetchone()
+        a = conn.execute("SELECT * FROM hr_attendance WHERE employee_id=? AND day=?", (emp_id, today.isoformat())).fetchone()
+        lv = conn.execute("""SELECT t.code, l.half_day FROM hr_leaves l JOIN hr_leave_types t ON t.id=l.type_id
+                             WHERE l.employee_id=? AND l.status='approved' AND l.start<=? AND l.end>=?""",
+                          (emp_id, today.isoformat(), today.isoformat())).fetchone()
+        st = "off" if is_off(today, S, hol) else ("leave" if lv and not lv["half_day"] else day_status(a, full_h, half_h))
+        if st == "absent" and not a and datetime.now(IST).strftime("%H:%M") < (S.get("shift_start") or "09:30"):
+            st = "not_yet"
+        tasks = conn.execute("SELECT status, due FROM hr_tasks WHERE assignee_id=? AND status IN ('open','in_progress')", (emp_id,)).fetchall()
+        return {"employee": dict(x), "profile": dict(p) if p else {}, "today": dict(a) if a else None, "status": st,
+                "leave_today": lv["code"] if lv else None,
+                "open_tasks": len(tasks), "late_tasks": sum(1 for t in tasks if t["due"] and t["due"] < today.isoformat()),
+                "pending_leave": conn.execute("SELECT COUNT(*) FROM hr_leaves WHERE employee_id=? AND status='pending'", (emp_id,)).fetchone()[0],
+                "team_size": conn.execute("SELECT COUNT(*) FROM employees WHERE reports_to=? AND active=1", (emp_id,)).fetchone()[0]}
+
+    def team_access(conn, e, emp_id):
+        if e["role"] == "admin" or has(e, "hr.employees") or has(e, "approvals.all"):
+            return True
+        return emp_id in subtree(conn, e["id"])
+
+    @app.get("/api/hrms/team")
+    def my_team(request: Request):
+        e = me(request)
+        with closing(db()) as conn:
+            S = settings(conn)
+            full_h, half_h = fnum(S, "full_day_hours", 8), fnum(S, "half_day_hours", 4.5)
+            hol, today = holiday_set(conn), today_ist()
+            direct = [r[0] for r in conn.execute("SELECT id FROM employees WHERE reports_to=? AND active=1 ORDER BY name", (e["id"],))]
+            below = [x for x in subtree(conn, e["id"]) if x not in direct]
+            mgr = conn.execute("SELECT reports_to FROM employees WHERE id=?", (e["id"],)).fetchone()[0]
+            return {"direct": [member_card(conn, i, S, full_h, half_h, hol, today) for i in direct],
+                    "below": [member_card(conn, i, S, full_h, half_h, hol, today) for i in below],
+                    "manager": member_card(conn, mgr, S, full_h, half_h, hol, today) if mgr else None}
+
+    @app.get("/api/hrms/team/{emp_id}")
+    def team_member(emp_id: int, request: Request, month: str = ""):
+        e = me(request)
+        month = month if re.fullmatch(r"\d{4}-\d{2}", month or "") else today_ist().strftime("%Y-%m")
+        with closing(db()) as conn:
+            if not team_access(conn, e, emp_id):
+                raise HTTPException(status_code=403, detail="This person is not in your team.")
+            S = settings(conn)
+            card = member_card(conn, emp_id, S, fnum(S, "full_day_hours", 8), fnum(S, "half_day_hours", 4.5), holiday_set(conn), today_ist())
+            tasks = [task_out(conn, r) for r in conn.execute(
+                "SELECT * FROM hr_tasks WHERE assignee_id=? ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 ELSE 2 END, "
+                "COALESCE(due,'9999'), id DESC LIMIT 100", (emp_id,))]
+            leaves = [dict(r) for r in conn.execute("""SELECT l.*, t.code, t.name AS type_name FROM hr_leaves l JOIN hr_leave_types t ON t.id=l.type_id
+                                                       WHERE l.employee_id=? ORDER BY l.start DESC LIMIT 30""", (emp_id,))]
+            p = conn.execute("SELECT address, emergency, dob FROM hr_profiles WHERE employee_id=?", (emp_id,)).fetchone()
+            return {"card": card, "contact": dict(p) if p else {}, "month": month, "attendance": att_rows(conn, emp_id, month),
+                    "summary": month_attendance(conn, emp_id, month), "tasks": tasks, "leaves": leaves,
+                    "balances": balances(conn, emp_id, today_ist().year),
+                    "team": [member_card(conn, i, S, fnum(S, "full_day_hours", 8), fnum(S, "half_day_hours", 4.5), holiday_set(conn), today_ist())
+                             for i in [r[0] for r in conn.execute("SELECT id FROM employees WHERE reports_to=? AND active=1 ORDER BY name", (emp_id,))]],
+                    "can_give_task": can_assign(conn, e, emp_id)}
+
     # ================================================================ employees: profile, onboarding, documents
     @app.get("/api/hrms/employees")
     def employees(request: Request):
@@ -1610,7 +1745,7 @@ def register(app, db, get_session, audit, data_dir):
             out = []
             for x in conn.execute("""SELECT e.id, e.username, e.name, e.designation, e.active, e.reports_to, m.name AS manager
                                      FROM employees e LEFT JOIN employees m ON m.id=e.reports_to ORDER BY e.active DESC, e.name"""):
-                p = conn.execute("SELECT emp_code, email, phone, department, doj, exit_date, onboarding FROM hr_profiles WHERE employee_id=?", (x["id"],)).fetchone()
+                p = conn.execute("SELECT emp_code, email, phone, department, doj, exit_date, onboarding, photo FROM hr_profiles WHERE employee_id=?", (x["id"],)).fetchone()
                 ob = json.loads(p["onboarding"] or "{}") if p else {}
                 docs_n = conn.execute("SELECT COUNT(*) FROM hr_docs WHERE employee_id=?", (x["id"],)).fetchone()[0]
                 out.append({**dict(x), "profile": {k: p[k] for k in p.keys() if k != "onboarding"} if p else {},
@@ -1628,9 +1763,16 @@ def register(app, db, get_session, audit, data_dir):
             p = conn.execute("SELECT * FROM hr_profiles WHERE employee_id=?", (emp_id,)).fetchone()
             docs = [dict(r) for r in conn.execute("SELECT id, doc_type, name, size, by_user, at FROM hr_docs WHERE employee_id=? ORDER BY id DESC", (emp_id,))]
             mgr = emp_row(conn, emp["reports_to"]) if emp["reports_to"] else None
+            team = [dict(r) for r in conn.execute("""SELECT e.id, e.name, e.username, e.designation, p.photo FROM employees e
+                        LEFT JOIN hr_profiles p ON p.employee_id=e.id WHERE e.reports_to=? AND e.active=1 ORDER BY e.name""", (emp_id,))]
+            if mgr:
+                mp = conn.execute("SELECT photo FROM hr_profiles WHERE employee_id=?", (mgr["id"],)).fetchone()
+                mgr["photo"] = mp[0] if mp else None
+            company = conn.execute("SELECT value FROM bill_settings WHERE key='company_name'").fetchone()
         prof = dict(p) if p else {}
         prof["onboarding"] = json.loads(prof.get("onboarding") or "{}")
-        return {"employee": emp, "manager": mgr, "profile": prof, "docs": docs, "steps": ONBOARD_STEPS, "doc_types": DOC_TYPES,
+        return {"employee": emp, "manager": mgr, "team": team, "company": company[0] if company else "Agile Tech Experts",
+                "profile": prof, "docs": docs, "steps": ONBOARD_STEPS, "doc_types": DOC_TYPES,
                 "can_edit_all": has(e, "hr.employees"), "self_fields": SELF_PROFILE_FIELDS}
 
     @app.put("/api/hrms/profile/{emp_id}")

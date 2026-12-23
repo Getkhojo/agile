@@ -654,6 +654,102 @@
     };
   }
 
+  // ================================================================ ID card, photo, My team
+  function initials(n) { return String(n || "?").trim().split(/\s+/).slice(0, 2).map(function (w) { return w.charAt(0).toUpperCase(); }).join(""); }
+  function avatar(id, photo, nm, cls) {
+    return photo ? '<img class="av ' + (cls || "") + '" alt="" src="' + K.api + "/hrms/photo/" + id + "?v=" + encodeURIComponent(photo) + '">'
+      : '<span class="av ini ' + (cls || "") + '">' + K.esc(initials(nm)) + "</span>";
+  }
+  window.ATE_AVATAR = function (kit, id, photo, nm, cls) { K = K || kit; return avatar(id, photo, nm, cls); };
+  function idCard(emp, p, mgrName, company, edit) {
+    p = p || {};
+    var row = function (k, v) { return v ? "<div><small>" + k + "</small><b>" + K.esc(v) + "</b></div>" : ""; };
+    return '<div class="idcard" id="idcard"><div class="idc-top"><span class="idc-co">' + K.esc(company || "Agile Tech Experts") + '</span><span class="idc-tag">Employee ID card</span></div>' +
+      '<div class="idc-body"><div class="idc-ph">' + avatar(emp.id, p.photo, name(emp), "xl") +
+      (edit ? '<label class="idc-chg" title="Change photo"><input type="file" accept="image/jpeg,image/png,image/webp" id="phfile" hidden>📷 ' + (p.photo ? "Change photo" : "Add photo") + "</label>" : "") + "</div>" +
+      '<div class="idc-info"><h3>' + K.esc(name(emp)) + "</h3><p>" + K.esc(emp.designation || "Team member") + "</p>" +
+      '<div class="idc-grid">' + row("Employee code", p.emp_code) + row("Department", p.department) + row("Joined", p.doj ? dmy(p.doj) : "") + row("Reports to", mgrName) +
+      row("Mobile", p.phone) + row("Email", p.email) + "</div></div></div>" +
+      '<div class="idc-foot">agiletechexpert.com' + (p.emp_code ? " · " + K.esc(p.emp_code) : "") + "</div></div>";
+  }
+  function bindPhoto(empId, after) {
+    var f = $("phfile"); if (!f) return;
+    f.onchange = function () {
+      var file = f.files[0]; if (!file) return;
+      if (file.size > 5 * 1024 * 1024) { alert("Photo is larger than 5 MB."); return; }
+      put("/hrms/photo/" + empId, file).then(after).catch(function (er) { alert(er.message); });
+    };
+  }
+  window.ATE_PHOTO_UP = function (kit, empId, file) { K = K || kit; return put("/hrms/photo/" + empId, file); };
+
+  var MS = { present: ["In", "good"], half_day: ["Half day", "warn"], absent: ["Not in", "bad"], not_yet: ["Not in yet", "off"], leave: ["On leave", "voice"], off: ["Off today", "off"] };
+  function memberTile(c) {
+    var e = c.employee, p = c.profile, st = MS[c.status] || [c.status, ""];
+    return '<a class="mtile" href="#myteam/' + e.id + '">' + avatar(e.id, p.photo, name(e), "lg") + '<div class="mt-i"><b>' + K.esc(name(e)) + "</b><span>" + K.esc(e.designation || "") +
+      (p.emp_code ? " · " + K.esc(p.emp_code) : "") + '</span><div class="mt-p">' + pill(st[0] + (c.today && c.today.check_in ? " " + c.today.check_in : "") + (c.leave_today ? " (" + c.leave_today + ")" : ""), st[1]) +
+      (c.open_tasks ? pill(c.open_tasks + " task" + (c.open_tasks === 1 ? "" : "s") + (c.late_tasks ? ", " + c.late_tasks + " late" : ""), c.late_tasks ? "bad" : "") : "") +
+      (c.pending_leave ? pill(c.pending_leave + " leave to approve", "warn") : "") + (c.team_size ? pill("team of " + c.team_size, "off") : "") + "</div></div></a>";
+  }
+  function myTeam(sub) {
+    if (/^\d+$/.test(sub)) return member(Number(sub));
+    K.loading();
+    K.get("/hrms/team").then(function (d) {
+      var h = top("My team", "The people who report to you, with today's attendance, their tasks and leave. Open a person for full details.");
+      if (d.manager) h += '<h3 class="sech">You report to</h3><div class="mgrid one">' + memberTile(d.manager).replace('href="#myteam/' + d.manager.employee.id + '"', 'href="#myteam" onclick="return false"') + "</div>";
+      h += '<h3 class="sech">Reporting to you (' + d.direct.length + ")</h3>";
+      h += d.direct.length ? '<div class="mgrid">' + d.direct.map(memberTile).join("") + "</div>" :
+        '<div class="card"><p class="empty">Nobody reports to you yet. The admin sets "Reports to" in Users &amp; rights.</p></div>';
+      if (d.below.length) h += '<h3 class="sech">In their teams (' + d.below.length + ')</h3><div class="mgrid">' + d.below.map(memberTile).join("") + "</div>";
+      K.main.innerHTML = h;
+    }).catch(K.fail);
+  }
+  function member(id, month, tab) {
+    month = month || ym(); tab = tab || "att";
+    K.loading();
+    K.get("/hrms/team/" + id + "?month=" + month).then(function (d) {
+      var c = d.card, e = c.employee, s = d.summary;
+      var h = top(K.esc(name(e)), K.esc(e.designation || ""), '<a class="abtn g" href="#myteam">← My team</a>');
+      h += '<div class="mhead">' + idCard(e, c.profile, e.manager, null, false) + '<div class="mside"><div class="card"><h3>Today</h3>' +
+        pill((MS[c.status] || [c.status])[0], (MS[c.status] || [0, ""])[1]) + (c.today ? '<p class="muted2">In ' + K.esc(c.today.check_in || "—") + " · Out " + K.esc(c.today.check_out || "—") + "<br>" + where(c.today, "in") + "</p>" : "") + "</div>" +
+        '<div class="card"><h3>Contact</h3><p class="muted2">' + (d.contact.address ? K.esc(d.contact.address) + "<br>" : "") + (d.contact.emergency ? "Emergency: " + K.esc(d.contact.emergency) : "") +
+        (!d.contact.address && !d.contact.emergency ? "Not filled yet." : "") + "</p></div>" +
+        '<div class="card"><h3>Leave left (' + new Date().getFullYear() + ')</h3><div class="minibal">' + d.balances.filter(function (b) { return b.active && b.paid; }).map(function (b) { return "<span><b>" + fmtNum(b.left) + "</b> " + K.esc(b.code) + "</span>"; }).join("") + "</div></div></div></div>";
+      var tabs = [["att", "Attendance"], ["tasks", "Tasks (" + d.tasks.filter(function (t) { return t.status === "open" || t.status === "in_progress"; }).length + " open)"], ["leave", "Leave"]].concat(d.team.length ? [["team", "Their team (" + d.team.length + ")"]] : []);
+      h += '<div class="seg">' + tabs.map(function (t) { return '<a href="#" data-mt="' + t[0] + '" aria-selected="' + (t[0] === tab) + '">' + K.esc(t[1]) + "</a>"; }).join("") + "</div>";
+      if (tab === "att") {
+        h += '<div class="bar"><input type="month" id="mm" value="' + month + '"></div><div class="kpis">' + K.kpi("Working days", fmtNum(s.working_days)) + K.kpi("Present", fmtNum(s.present), "", "good") +
+          K.kpi("Paid leave", fmtNum(s.paid_leave)) + K.kpi("Unpaid leave", fmtNum(s.unpaid_leave)) + K.kpi("Absent", fmtNum(s.absent), "", s.absent ? "warn" : "") + "</div>" +
+          '<div class="tblw"><table class="tbl"><thead><tr><th>Date</th><th>In</th><th>Out</th><th class="num">Hours</th><th>Status</th><th>Where</th></tr></thead><tbody>' +
+          (d.attendance.length ? d.attendance.slice().reverse().map(function (a) { var stv = ST[a.day_status] || [a.day_status, ""];
+            return "<tr><td>" + dmy(a.day) + "</td><td>" + K.esc(a.check_in || "—") + (a.late ? " " + pill("late", "warn") : "") + "</td><td>" + K.esc(a.check_out || "—") + '</td><td class="num">' + (a.hours != null ? a.hours : "—") +
+              "</td><td>" + pill(stv[0], stv[1]) + "</td><td>" + where(a, "in") + "</td></tr>"; }).join("") : '<tr><td colspan="6" class="empty">No entries this month.</td></tr>') + "</tbody></table></div>";
+      }
+      if (tab === "tasks") {
+        if (d.can_give_task) h += '<div class="card"><h3>Give a task to ' + K.esc(name(e)) + '</h3><form class="frm" id="gtf"><label class="wide">Task<input name="title" required maxlength="200"></label>' +
+          '<label>Due date<input name="due" type="date"></label><label>Priority<select name="priority">' + ["low", "normal", "high", "urgent"].map(function (p) { return opt(p, lbl(p), p === "normal"); }).join("") + "</select></label>" +
+          '<label class="wide">Details<textarea name="details" rows="2"></textarea></label><button class="abtn" type="submit">Give task</button></form><p class="msg" id="gtm"></p></div>';
+        h += '<div class="tblw"><table class="tbl" id="mtk"><thead><tr><th>Task</th><th>From</th><th>Due</th><th>Priority</th><th>Status</th></tr></thead><tbody>' +
+          (d.tasks.length ? d.tasks.map(function (t) { return '<tr class="click" data-t="' + t.id + '"><td><b>' + K.esc(t.title) + "</b></td><td>" + K.esc(t.creator) + "</td><td>" + (t.due ? dmy(t.due) : "—") + "</td><td>" + pill(lbl(t.priority), PRI[t.priority]) + "</td><td>" + pill(lbl(t.status), TST[t.status]) + "</td></tr>"; }).join("")
+            : '<tr><td colspan="5" class="empty">No tasks.</td></tr>') + "</tbody></table></div>";
+      }
+      if (tab === "leave") {
+        h += '<div class="tblw"><table class="tbl"><thead><tr><th>Dates</th><th>Type</th><th class="num">Days</th><th>Reason</th><th>Status</th></tr></thead><tbody>' +
+          (d.leaves.length ? d.leaves.map(function (l) { return "<tr><td>" + dmy(l.start) + (l.end !== l.start ? " – " + dmy(l.end) : "") + "</td><td>" + K.esc(l.code) + '</td><td class="num">' + fmtNum(l.days) + "</td><td>" + K.esc(l.reason || "") + "</td><td>" + pill(lbl(l.status), LST[l.status]) + "</td></tr>"; }).join("")
+            : '<tr><td colspan="5" class="empty">No leave yet.</td></tr>') + "</tbody></table></div>" + (c.pending_leave ? '<p><a class="abtn" href="#approvals">Go to approvals</a></p>' : "");
+      }
+      if (tab === "team") h += '<div class="mgrid">' + d.team.map(memberTile).join("") + "</div>";
+      K.main.innerHTML = h;
+      K.main.querySelectorAll("[data-mt]").forEach(function (a) { a.onclick = function (ev) { ev.preventDefault(); member(id, month, a.getAttribute("data-mt")); }; });
+      if ($("mm")) $("mm").onchange = function () { member(id, this.value, "att"); };
+      if ($("gtf")) $("gtf").onsubmit = function (ev) {
+        ev.preventDefault(); var f = this;
+        K.call("POST", "/hrms/tasks", { title: f.title.value, details: f.details.value, assignee_id: id, due: f.due.value, priority: f.priority.value })
+          .then(function () { member(id, month, "tasks"); }).catch(function (er) { K.say($("gtm"), false, er.message); });
+      };
+      if ($("mtk")) $("mtk").onclick = function (ev) { var tr = ev.target.closest("tr[data-t]"); if (tr) taskOpen(Number(tr.getAttribute("data-t")), function () { member(id, month, "tasks"); }); };
+    }).catch(K.fail);
+  }
+
   // ================================================================ Profiles (mine and, for HR, everyone's)
   var PF = [["emp_code", "Employee code"], ["email", "Work email"], ["phone", "Mobile"], ["department", "Department"], ["doj", "Date of joining", "date"], ["dob", "Date of birth", "date"],
     ["gender", "Gender"], ["address", "Address", "", 1], ["emergency", "Emergency contact", "", 1], ["pan", "PAN"], ["uan", "UAN (PF)"], ["esic_no", "ESIC number"], ["bank_name", "Bank"],
@@ -664,7 +760,12 @@
       var p = d.profile, all = d.can_edit_all, e = d.employee, self = e.id === K.me.id;
       var editable = function (k) { return all || (self && d.self_fields.indexOf(k) >= 0); };
       var h = top(self && !back ? "My profile" : K.esc(name(e)), (e.designation ? K.esc(e.designation) + " · " : "") + (d.manager ? "reports to " + K.esc(name(d.manager)) : "no reporting manager"),
-        back ? '<a class="abtn g" href="#employees">← All employees</a>' : "");
+        (back ? '<a class="abtn g" href="#employees">← All employees</a>' : "") + '<button class="abtn g" type="button" id="idprint">Print ID card</button>');
+      h += '<div class="mhead">' + idCard(e, p, d.manager ? name(d.manager) : "", d.company, self || all) + '<div class="mside">' +
+        (d.manager ? '<div class="card"><h3>Reports to</h3><div class="pchip">' + avatar(d.manager.id, d.manager.photo, name(d.manager)) + "<div><b>" + K.esc(name(d.manager)) + "</b><span>" + K.esc(d.manager.designation || "") + "</span></div></div></div>" : "") +
+        '<div class="card"><h3>' + (self ? "My team" : "Team") + " (" + d.team.length + ")</h3>" + (d.team.length ? d.team.map(function (x) {
+          return '<a class="pchip" href="#' + (self ? "myteam/" : "employees/") + x.id + '">' + avatar(x.id, x.photo, name(x)) + "<div><b>" + K.esc(name(x)) + "</b><span>" + K.esc(x.designation || "") + "</span></div></a>";
+        }).join("") : '<p class="muted2">Nobody reports to ' + (self ? "you" : "this person") + " yet.</p>") + "</div></div></div>";
       h += '<div class="card"><h3>Details</h3><form class="frm" id="prf">' + PF.map(function (f) {
         var v = p[f[0]] || "";
         return '<label class="' + (f[3] ? "wide" : "") + '">' + f[1] + '<input name="' + f[0] + '" type="' + (f[2] || "text") + '" value="' + K.esc(v) + '"' + (editable(f[0]) ? "" : " disabled") + "></label>";
@@ -677,6 +778,8 @@
         '<div class="bar" style="margin-top:10px"><select id="dty">' + d.doc_types.map(function (t) { return opt(t, t, false); }).join("") + '</select><input type="file" id="dfile" accept="application/pdf,image/jpeg,image/png"><button class="abtn" type="button" id="dup">Upload</button><span class="muted2">PDF, JPG or PNG, up to 5 MB</span></div><p class="msg" id="dm"></p></div>';
       K.main.innerHTML = h;
       var again = function () { profileView(empId, back); };
+      bindPhoto(e.id, again);
+      $("idprint").onclick = function () { document.body.classList.add("print-id"); window.print(); setTimeout(function () { document.body.classList.remove("print-id"); }, 500); };
       $("prsv").onclick = function () {
         var b = {};
         PF.forEach(function (f) { if (editable(f[0])) b[f[0]] = $("prf")[f[0]].value; });
@@ -706,7 +809,7 @@
         var q = $("eq").value.toLowerCase();
         $("et").querySelector("tbody").innerHTML = d.items.filter(function (x) { return !q || [x.name, x.username, x.profile.emp_code, x.profile.department, x.designation].join(" ").toLowerCase().indexOf(q) >= 0; }).map(function (x) {
           var ob = x.onboarding_done, tot = d.steps.length;
-          return '<tr class="click" data-e="' + x.id + '"><td><b>' + K.esc(name(x)) + "</b>" + (x.active ? "" : " " + pill("inactive", "off")) + '<br><span class="muted2">' + K.esc(x.designation || "") + "</span></td><td>" + K.esc(x.profile.emp_code || "—") +
+          return '<tr class="click" data-e="' + x.id + '"><td><div class="pchip in">' + avatar(x.id, x.profile.photo, name(x)) + "<div><b>" + K.esc(name(x)) + "</b>" + (x.active ? "" : " " + pill("inactive", "off")) + "<span>" + K.esc(x.designation || "") + "</span></div></div></td><td>" + K.esc(x.profile.emp_code || "—") +
             "</td><td>" + K.esc(x.profile.department || "") + "</td><td>" + dmy(x.profile.doj) + "</td><td>" + K.esc(x.manager || "") + "</td><td>" + pill(ob + " / " + tot, ob === tot ? "good" : ob ? "warn" : "off") + '</td><td class="num">' + x.docs + "</td></tr>";
         }).join("");
       }
@@ -717,7 +820,7 @@
   }
 
   var VIEWS = { myattendance: attendance, teamattendance: teamAttendance, myleave: myLeave, approvals: approvalsView, leavesetup: leaveAdmin, mypay: myPay, payroll: payroll,
-    mytasks: tasks, tickets: tickets, policies: policies, myprofile: function () { profileView(0, false); }, employees: employees };
+    mytasks: tasks, tickets: tickets, myteam: myTeam, policies: policies, myprofile: function () { profileView(0, false); }, employees: employees };
   window.ATE_HRMS = function (kit, view, sub) {
     K = kit;
     K.main.onclick = K.main.onchange = null;

@@ -11,9 +11,12 @@ Code: `backend/hrms.py` (API under `/api/hrms/`), `src/assets/js/hrms.js` (scree
 | My tasks | Own to-do list; tasks given by the manager. Start, comment, mark done. |
 | Tickets | Raise a ticket; work on tickets assigned to you; resolving needs the fix written down. |
 | Policies | Read and accept. A changed policy asks everyone to accept again. |
-| My profile | See own details and documents; change own mobile, address, emergency contact. |
+| My profile | ID card (photo, code, department, joining date, manager, contact; Print ID card), who I report to, my team, details and documents; change own photo, mobile, address, emergency contact. |
 
 ## Managers (someone reports to them) and management (`approvals.all`)
+- **My team**: everyone who reports to them (and the people under those), with photo, today's check-in, open and late
+  tasks and leave waiting. Opening a person shows the ID card, today, contact, leave left, month attendance, all their tasks
+  (and "Give a task"), leave history and their own team.
 - **Approvals**: leave requests of their team (management and admin: everyone). Nobody approves their own leave.
 - **Team attendance**: who is in, late, on leave or absent on a day.
 - Give tasks to their team.
@@ -40,3 +43,8 @@ days before joining or after exit are not paid. Earnings are prorated by paid da
 Leave requests and decisions, task and ticket assignment, payslips and Form 16 send an email when the person has a
 work email in Employees and SMTP works (`venv/bin/python manage.py test-mail you@example.com` shows the exact error).
 Everything also shows in the portal's Notifications for that person only.
+
+## Photos
+Uploaded from My profile (own photo), Users & rights (when the login is made or edited) or by HR. JPG, PNG or WebP up to
+5 MB; the server redraws it as a 480x480 JPEG, which removes location data and anything hidden in the file.
+Stored in `backend/data/hr/photos/<employee id>.jpg`, shown only to signed-in staff.

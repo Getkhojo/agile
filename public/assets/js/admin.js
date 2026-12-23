@@ -22,6 +22,7 @@
     { id: "tickets", label: "Tickets", sec: "My work" },
     { id: "policies", label: "Policies", sec: "My work" },
     { id: "myprofile", label: "My profile", sec: "My work" },
+    { id: "myteam", label: "My team", sec: "Team", show: function () { return HR && (HR.manager || HR.team_all); } },
     { id: "approvals", label: "Approvals", sec: "Team", show: mgr },
     { id: "teamattendance", label: "Team attendance", sec: "Team", show: function () { return mgr() || has("hr.attendance"); } },
     { id: "employees", label: "Employees", sec: "HR", perm: "hr.employees" },
@@ -419,6 +420,7 @@
           '<label>Designation<input name="designation" value="' + esc(u ? u.designation || "" : "") + '" placeholder="e.g. HR & Accounts Executive"></label>' +
           (u ? "" : '<label>Password (min 8)<input name="password" type="password" required autocomplete="new-password"></label>') +
           '<label>Reports to<select name="reports_to">' + mgrOptions(u ? u.reports_to : null, u ? u.id : -1) + "</select></label>" +
+          '<label>Photo (for the ID card)<input name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>' +
           (u ? "" : '<label>Copy rights from<select name="copyfrom"><option value="">Nobody (tick below)</option>' + d.employees.filter(function (x) { return x.role !== "admin"; }).map(function (x) {
             return '<option value="' + x.id + '">' + esc(x.name || x.username) + "</option>"; }).join("") + "</select></label>") +
           "</div>" +
@@ -429,7 +431,7 @@
       function readPerson(root) {
         var o = {};
         root.querySelectorAll("input[name],select[name]").forEach(function (f) {
-          if (f.name === "perm" || f.name === "copyfrom") return;
+          if (f.name === "perm" || f.name === "copyfrom" || f.name === "photo") return;
           o[f.name] = f.type === "checkbox" ? f.checked : f.value.trim();
         });
         o.reports_to = o.reports_to ? Number(o.reports_to) : null;
@@ -460,8 +462,8 @@
         d.employees.forEach(function (u) {
           var self = u.id === d.me.id, adm = u.role === "admin";
           var locked = !isAdmin && (adm || self || u.rights.some(function (p) { return d.me.perms.indexOf(p) < 0; }));
-          h += "<tr><td><b>" + esc(u.name || u.username) + "</b>" + (self ? ' <span class="pill">you</span>' : "") + '<br><span class="muted2">' + esc(u.username) +
-            (u.designation ? " · " + esc(u.designation) : "") + (u.team_size ? " · team of " + u.team_size : "") + "</span></td>" +
+          h += '<tr><td><div class="pchip in">' + (window.ATE_AVATAR ? window.ATE_AVATAR({ api: API, esc: esc }, u.id, u.photo, u.name || u.username) : "") + "<div><b>" + esc(u.name || u.username) + "</b>" + (self ? ' <span class="pill">you</span>' : "") + "<span>" + esc(u.username) +
+            (u.designation ? " · " + esc(u.designation) : "") + (u.team_size ? " · team of " + u.team_size : "") + "</span></div></div></td>" +
             "<td>" + (u.reports_to ? esc(u.manager_name || u.manager_username) : '<span class="muted2">—</span>') + "</td>" +
             "<td>" + (adm ? '<span class="pill voice">Admin · everything</span>' : '<span class="pill">' + u.rights.length + " rights</span>") + "</td>" +
             "<td>" + (u.active ? '<span class="pill good">Active</span>' : '<span class="pill off">Disabled</span>') + "</td>" +
@@ -504,7 +506,7 @@
           e.preventDefault();
           var b = readPerson(fe);
           if (!b.admin && !b.perms.length && !confirm("No rights are ticked. This person will only see their own things. Create anyway?")) return;
-          call("POST", "/admin/employees", b).then(function () { say(document.getElementById("fem"), true, "Created. Share the username and password with them."); setTimeout(again, 900); })
+          call("POST", "/admin/employees", b).then(function (r) { return withPhoto(fe, r.id); }).then(function () { say(document.getElementById("fem"), true, "Created. Share the username and password with them."); setTimeout(again, 900); })
             .catch(function (er) { say(document.getElementById("fem"), false, er.message); });
         });
       }
@@ -515,13 +517,18 @@
           .catch(function (er) { say(document.getElementById("fcm"), false, er.message); });
       });
 
+      function withPhoto(form, id) {
+        var pf = form.querySelector("input[name=photo]"), file = pf && pf.files[0];
+        if (!file || !window.ATE_PHOTO_UP) return null;
+        return window.ATE_PHOTO_UP({ api: API }, id, file);
+      }
       function editPerson(u) {
         var m = modal('<div class="cdrawer-top"><div><b style="font-size:17px">' + esc(u.name || u.username) + '</b><br><span class="muted2">' + esc(u.username) + '</span></div><button class="abtn g" type="button" data-close>Close</button></div>' +
           '<form id="xform">' + personForm(u) + '<div class="bar end"><button class="abtn" type="submit">Save</button></div><p class="msg" id="xfm"></p></form>');
         var f = m.querySelector("#xform"); wirePerson(f);
         f.addEventListener("submit", function (e) {
           e.preventDefault();
-          call("PATCH", "/admin/employees/" + u.id, readPerson(f)).then(function () { m.remove(); again(); })
+          call("PATCH", "/admin/employees/" + u.id, readPerson(f)).then(function () { return withPhoto(f, u.id); }).then(function () { m.remove(); again(); })
             .catch(function (er) { say(m.querySelector("#xfm"), false, er.message); });
         });
       }
@@ -583,7 +590,7 @@
     };
   }
   VIEWS.hiring = hiringView("hiring");
-  ["myattendance", "teamattendance", "myleave", "approvals", "leavesetup", "mypay", "payroll", "mytasks", "tickets", "policies", "myprofile", "employees"].forEach(function (v) {
+  ["myteam", "myattendance", "teamattendance", "myleave", "approvals", "leavesetup", "mypay", "payroll", "mytasks", "tickets", "policies", "myprofile", "employees"].forEach(function (v) {
     VIEWS[v] = function (sub) {
       if (!window.ATE_HRMS) { main.innerHTML = '<p class="empty">HR module did not load. Refresh the page.</p>'; return; }
       window.ATE_HRMS({ main: main, call: call, get: get, esc: esc, inr: inr, num: num, day: day, when: when, say: say, head: head, kpi: kpi,

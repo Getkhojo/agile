@@ -536,11 +536,14 @@ def register(app, db, get_session, hash_pw):
         me = need(request, "users.manage")
         with closing(db()) as conn:
             emps = []
+            has_prof = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hr_profiles'").fetchone()
             rows = conn.execute("""SELECT e.id,e.username,e.name,e.role,e.perms,e.active,e.created_at,e.designation,e.reports_to,
+                                   %s AS photo,
                                    m.name AS manager_name, m.username AS manager_username,
                                    (SELECT COUNT(*) FROM employees t WHERE t.reports_to=e.id AND t.active=1) AS team_size
                                    FROM employees e LEFT JOIN employees m ON m.id=e.reports_to
-                                   ORDER BY e.active DESC, e.name, e.username""").fetchall()
+                                   ORDER BY e.active DESC, e.name, e.username""" %
+                                ("(SELECT photo FROM hr_profiles p WHERE p.employee_id=e.id)" if has_prof else "NULL")).fetchall()
             for r in rows:
                 d = dict(r)
                 d["rights"] = access.effective(conn, d)
@@ -562,7 +565,7 @@ def register(app, db, get_session, hash_pw):
         with closing(db()) as conn:
             mgr = _check_manager(conn, -1, body.reports_to)
             try:
-                conn.execute("INSERT INTO employees (username,password_hash,name,role,perms,designation,reports_to,rights_v2,"
+                cur = conn.execute("INSERT INTO employees (username,password_hash,name,role,perms,designation,reports_to,rights_v2,"
                              "active,created_at) VALUES (?,?,?,?,?,?,?,1,1,?)",
                              (u, hash_pw(body.password), body.name.strip(), "admin" if body.admin else "staff",
                               json.dumps(perms), body.designation.strip(), mgr, _iso()))
@@ -571,7 +574,7 @@ def register(app, db, get_session, hash_pw):
                 raise HTTPException(status_code=409, detail="That username is already taken.")
         audit(e["username"], "employee.create", "%s (%s%s)" % (u, "admin" if body.admin else ", ".join(perms) or "no rights",
                                                               ", reports to %s" % mgr if mgr else ""))
-        return {"ok": True}
+        return {"ok": True, "id": cur.lastrowid}
 
     @app.post("/api/admin/clients")
     def create_client(body: ClientIn, request: Request):
