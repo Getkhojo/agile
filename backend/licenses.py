@@ -55,7 +55,7 @@ PRODUCTS = {
                    "Team": ["chat", "intercom", "assist", "hrms", "screen_rec"],
                    "Integrations": ["tickets", "payment_links", "sms", "whatsapp", "email", "zoho", "webhook", "sftp",
                                     "meetings", "google_meet", "ms_teams", "shopify", "rcs"],
-                   "AI": ["ai_voice", "ai_live"]},
+                   "AI": ["ai_voice", "ai_live", "ai_meet"]},
         "modules": {
             "predictive": "Progressive & predictive dialing", "manual_dial": "Keypad dialing & inbound calls",
             "call_waiting": "Call waiting & missed customer calls", "recording": "Call recording",
@@ -73,6 +73,7 @@ PRODUCTS = {
             "shopify": "Shopify: COD confirmation, abandoned cart and failed delivery calls, results back to the order",
             "rcs": "RCS messages: rich messages with pictures and buttons, delivered / read / replies, SMS when no RCS",
             "screen_rec": "Screen recording: the whole screen, a window, a tab or one part of the panel, kept on this server",
+            "ai_meet": "AI Meet: an AI agent with a real face attends meetings (Agile Meeting, Google Meet, Teams), report after",
             "cloud": "Cloud (many customers) — master only",
         },
     },
